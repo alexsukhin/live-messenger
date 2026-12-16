@@ -1,120 +1,39 @@
 {% extends "base.html" %}
-
-{% block title %}Dashboard{% endblock %}
-
-{% block content %}
-
-<style>
-    h {
-        font-size: 18px;
-    }
-
-    h2 {
-        float: right;
-        font-size: 18px;
-    }
-
-    h3 {
-        text-align: center;
-        color: #e9eeee;
-    }
-
-    .flex {
-        display: flex;
-        background-color: #9fc8ce;
-        align-items: center;
-        height: 50px;
-    }
-</style>
-
-<div class="container" id="dashboard">
-    <div class="row" style="margin-top: 20px;">
-        <div class="col-3 flex justify-content-between">
-            <a class="p-2 white" id="profile" href="/profile">{{ user.username }}</a>
-            <button type="button" id="suggestionButton" class="p-2 btn white">
-                Suggestions
-            </button>
-            <button type="button" class="p-2 btn white" data-bs-toggle="modal" data-bs-target="#addUserModal">
-                Add User
-            </button>
-        </div>
-        <div class="col-9 flex">
-        </div>
-    </div>
-    <div class="row">
-        <div class="col-3 chat-list-container">
-            <div class="chat-list" id="chat-list">
-                
-            </div>
-
-        </div>
-        <div class="col-9" style="margin: 0px -12px 0px -12px; width: 996px">
-            <div class="bluebackground" id="introduction" style="height: 650px;">
-                    <h3 style="line-height: 175px; font-size: 70px;">Live Messenger<h3>
-                    <h3 style="font-size: 30px;">Select a user to start messaging<h3>
-            </div>  
-            <div class="chatbox" id="chatbox-user" style="display: none;">
-                <div class="greybackground" id="chatbox-messages" style="padding-top: 10px; height: 568.75px; overflow-y: auto; display: flex; flex-direction: column-reverse;">
-                </div>
-                <div class="bluebackground" style="height: 81.25px;">
-                    <div id="file-upload">
-                        <input type="file" id="file-input" style="display: none;" accept="text/plain, application/pdf, image/png, image/jpeg" />
-                        <label for="file-input" type="button" class="p-2 btn white" style="float: left; width: 5%; margin-top: 4.5px; margin-left: 10px; font-size: 35px;">
-                            +
-                        </label>
-                    </div>
-                    <form id="message-form">
-                        <div style="width: 90%; margin-left: 70px; padding-top: 20.125px">
-                            <input type="text" id="message" name="message" class="form-control" placeholder="Enter message">
-                        </div>
-                    </form>
-                </div>
-            </div>
-        </div>
-    </div>
+{% import "_parts.html" as parts with context %}
+{% block title %}Live Messenger{% endblock %}
+{% block body %}
+<div id="dashboard" data-user-id="{{ current_user.id }}" data-max-file-bytes="{{ config.MAX_FILE_BYTES }}">
+    <nav class="chats" aria-label="Chats">
+        <header>
+            <h1>Chats</h1>
+            <a href="{{ url_for('routes.profile') }}">{{ current_user.firstName }}</a>
+        </header>
+        {{ parts.flashes() }}
+        <p class="notice" id="failed" role="alert" hidden></p>
+        <p class="notice" id="new-browser" hidden>This is a new browser for your account, so it can't open messages sent before now.</p>
+        <p class="notice" id="replaced" hidden>You have signed in on another browser since, and new messages go there.
+            <button type="button" class="link" id="use-this-browser">Use this one</button></p>
+        <ul id="chat-list"></ul>
+        <p class="empty" id="no-chats" hidden>No chats yet. Add someone by their username.</p>
+        <form class="add" method="POST" action="{{ url_for('routes.addUser') }}">
+            {{ parts.csrf() }}
+            <label>Add someone<input name="username" placeholder="Username" autocapitalize="none" autocomplete="off" required></label>
+            <button class="link">Add</button>
+        </form>
+        <p class="small suggestions"><a href="{{ url_for('routes.recommendations') }}">People you may know</a></p>
+    </nav>
+    <p class="empty" id="no-chat-open">Choose a chat to read it.</p>
+    <main id="conversation" class="conversation" hidden>
+        <header>
+            <a class="back" href="#">Chats</a>
+            <h2 id="contact-name"></h2>
+            <p class="small" id="contact-username"></p>
+        </header>
+        {{ parts.conversation("them") }}
+    </main>
 </div>
-
-<!-- modals -->
-
-<div class="modal fade" id="addUserModal">
-    <div class="modal-dialog">
-         <div class="modal-content">
-            <div class="modal-header">
-                <h5 class="modal-title" id="addUserModalLabel">Add User</h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
-            </div>
-            <div class="modal-body">
-                <form method="POST">
-                    <div class="form-floating">
-                        <input type="username" id="username" name="username" class="form-control" placeholder="Enter username">
-                        <label for="username">Username</label>
-                    </div>
-                    <p></p>
-                    <button class="btn" id="add-user-button" style="background-color: #9fc8ce; color: white;">Add User</button>
-                </form>
-            </div>
-        </div>
-    </div>
-</div>  
-
-<div class="modal fade" id="addPasswordModal">
-    <div class="modal-dialog">
-         <div class="modal-content">
-            <div class="modal-header">
-                <h5 class="modal-title" id="addPasswordModalLabel">Add XOR Password</h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
-            </div>
-            <div class="modal-body">
-                <div class="form-floating">
-                    <input type="text" id="XORPassword" name="XORPassword" class="form-control" placeholder="Enter password for XOR cipher">
-                    <label for="XORPassword">Password</label>
-                </div>
-                <p></p>
-                <button class="btn" name="addPassword" id="add-XOR-password-button" style="background-color: #9fc8ce; color: white;">Add Password</button>
-            </div>
-        </div>
-    </div>
-</div>
-
-
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/vendor/socket.io.min.js') }}"></script>
+<script type="module" src="{{ url_for('static', filename='js/main.js') }}"></script>
 {% endblock %}

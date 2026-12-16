@@ -1,39 +1,11 @@
 {% extends "base.html" %}
-
-{% block title %}Recommendations{% endblock %}
-
+{% block title %}People you may know{% endblock %}
 {% block content %}
-
-
-<style>
-    .top-flex {
-        display: flex;
-        background-color: #9fc8ce;
-        align-items: center;
-        height: 50px;
-    }
-
-    .recommendations-container {
-        background-color: #e9eeee;
-        height: 650px;
-        overflow-y: auto;
-    }
-</style>
-
-<div class="row" style="margin-top: 20px;">
-    <div class="col-12 top-flex justify-content-between">
-        <div class="p-2 white">Suggestions for you</div>
-        <a href="/dashboard" class="p-2 white">BACK</a>
-    </div>
-
-    <div class="col-12 recommendations-container">
-        <div class="col-3 recommendations-list" id="recommendations-list">
-            
-        </div>
-
-
-    </div>
-
-</div>
-
+<p class="small"><a href="{{ url_for('routes.dashboard') }}">Back to chats</a></p>
+<h1>People you may know</h1>
+<ul class="people" id="recommendations-list" data-user-id="{{ current_user.id }}"></ul>
+<p class="empty" id="no-recommendations" hidden>No one yet. People your contacts talk to will show up here.</p>
+{% endblock %}
+{% block scripts %}
+<script type="module" src="{{ url_for('static', filename='js/recommendations.js') }}"></script>
 {% endblock %}

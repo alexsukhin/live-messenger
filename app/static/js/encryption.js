@@ -1,315 +1,76 @@
-import { Base64toArrayBuffer, arrayBuffertoBase64 } from "./functions.js";
+//All encryption happens here, in the browser, with the built-in Web Crypto API.
+//https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto
+
+const RSA = {name: "RSA-OAEP", hash: "SHA-256"};
 
 class EncryptionManager {
 
-  async hashPassword(password) {
-    const textEncoder = new TextEncoder;
-    const arrayPassword = textEncoder.encode(password);
-    
-    const hashedPassword = await crypto.subtle.digest("SHA-256", arrayPassword)
-
-    //https://stackoverflow.com/questions/40031688/javascript-arraybuffer-to-hex
-    return [...new Uint8Array (hashedPassword)]
-      .map (b => b.toString (16).padStart (2, "0"))
-      .join ("");
-  }
-
-  //https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto
-  async generateRSAKeyPair() {
-    const keyPair = await crypto.subtle.generateKey(
-      {
-        name: "RSA-OAEP",
-        modulusLength: 2048,
-        publicExponent: new Uint8Array([0x01, 0x00, 0x01]),
-        hash: "SHA-256"
-      },
-      true,
-      ["encrypt", "decrypt"]
-    );
-
-    //Formats public key to jwk format in order to store public key in database
-    const publicKey = await crypto.subtle.exportKey("jwk", keyPair.publicKey)
-
-
-    //Formats public key into JSON to store in database
-    return {publicKey: JSON.stringify(publicKey), privateKey: keyPair.privateKey}
-  }
-
-
-  //test purposes only
-  async exportPrivateKey(RSAPrivateKey) {
-
-    const privateKey = await crypto.subtle.exportKey("jwk", RSAPrivateKey)
-    return JSON.stringify(privateKey)
-
-  }
-
-  //test purposes only
-  async importPrivateKey(RSAPrivateKey) {
-
-    const internalRSAPrivateKey = await crypto.subtle.importKey(
-      "jwk",
-      RSAPrivateKey,
-      {
-        name: "RSA-OAEP",
-        hash: "SHA-256"
-      },
-      false,
-      ["decrypt"]
-    )
-
-    return internalRSAPrivateKey
-
-  }
-
-
-  async generateAESKey() {
-    const AESKey = await crypto.subtle.generateKey(
-      {
-        name: "AES-CBC",
-        length: 128
-      },
-      true,
-      ["encrypt", "decrypt"]
-    )
-
-    //Formats AES key into raw format
-    const rawAESKey = await crypto.subtle.exportKey("raw", AESKey)
-
-    return rawAESKey
-  }
-
-  async encryptAESKey(AESKey, RSAPublicKey) {
-
-    //Converts jwk format into internal crypto web object for encryption
-    const internalRSAPublicKey = await crypto.subtle.importKey(
-      "jwk",
-      RSAPublicKey,
-      {
-        name: "RSA-OAEP",
-        hash: "SHA-256"
-      },
-      false,
-      ["encrypt"]
-    )
-
-    //Encrypts AES key with public RSA key
-    const encryptedAESKey = await crypto.subtle.encrypt(
-      {
-        name: "RSA-OAEP"
-      },  
-      internalRSAPublicKey,
-      AESKey
-    )
-
-    return encryptedAESKey
-
-  }
-
-  async decryptAESKey(encryptedAESKey, RSAPrivateKey) {
-
-    //Decrypts AES key with private RSA key
-    const AESKey = await crypto.subtle.decrypt(
-      {
-        name: "RSA-OAEP"
-      },
-      RSAPrivateKey,
-      encryptedAESKey
-    )
-
-    return AESKey
-
-  }
-
-  async encryptData(plaintext, AESKey, IV) {
-
-
-    //Converts AES key array buffer into internal cryptoweb object
-    const internalAESKey = await crypto.subtle.importKey(
-      "raw",
-      AESKey,
-      {
-        name: "AES-CBC"
-      },
-      false,
-      ["encrypt"]
-    )
-
-    //Encrypts data with AES key
-    const encryptedContent = await crypto.subtle.encrypt(
-      {
-        name: "AES-CBC",
-        iv: IV
-      },
-      internalAESKey,
-      plaintext
-    )
-
-
-    return encryptedContent
-  }
-
-
-  async decryptData(encryptedContent, AESKey, IV) {
-
-    //Converts AES key array buffer into internal cryptoweb object
-    const internalAESKey = await crypto.subtle.importKey(
-      "raw",
-      AESKey,
-      {
-        name: "AES-CBC"
-      },
-      false,
-      ["decrypt"]
-    )
-
-    //Decrypts data with AES key
-    const decryptedContent = await crypto.subtle.decrypt(
-      {
-        name: "AES-CBC",
-        iv: IV
-      },
-      internalAESKey,
-      encryptedContent
-    )
-
-    return decryptedContent
-
-  }
-
-
-  async deriveXORKey(password, salt) {
-
-    const textEncoder = new TextEncoder();
-    const arrayPassword = textEncoder.encode(password);
-
-    //Converts array buffer to internal key
-    const internalPassword = await crypto.subtle.importKey(
-      'raw',
-      arrayPassword.buffer,
-      { name: 'PBKDF2' },
-      false,
-      ['deriveBits', 'deriveKey']
-    );
-
-    //Derives XOR key through hashed password and message salt
-    const arrayDerivedKey = await crypto.subtle.deriveBits(
-      {
-        name: 'PBKDF2',
-        salt: salt,
-        iterations: 1000,
-        hash: 'SHA-256',
-      },
-      internalPassword,
-      128
-    );
-
-    return arrayDerivedKey
-    
-  }
-
-  //Pad using PKCS#7 padding
-  async padUint8Array(Uint8Data) { 
-    //Calculates length of padding required
-    const padLength = 16 - (Uint8Data.length % 16);
-    //Creates a new array with length of original array + padding
-    const padData = new Uint8Array(Uint8Data.length + padLength)
-    //Copies original data to new pad array
-    padData.set(Uint8Data)
-
-    //Inserts the amount of padding bytes required with value of the padlength
-    for (let i = Uint8Data.length; i < padData.length; i++) {
-      padData[i] = padLength;
+    //The private key is made non-extractable, so no script can read it out, including this one
+    async generateRSAKeyPair() {
+        const keyPair = await crypto.subtle.generateKey(
+            {...RSA, modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1])},
+            false,
+            ["encrypt", "decrypt"]
+        );
+        const publicKey = await crypto.subtle.exportKey("jwk", keyPair.publicKey);
+        return {publicKey, privateKey: keyPair.privateKey};
     }
 
-    return padData;
-  }
-
-  //Unpad using PKCS#7 padding
-  async unpadUint8Array(padData) {
-    //Calculates length of pad used in data through value of last bit of array
-    const padLength = padData[padData.length - 1];
-    //Calculates original length of data by subtracting pad array with pad length
-    const originalLength = padData.length - padLength;
-
-    //Gets rid of padded data with slice function up to original length of data array
-    return padData.slice(0, originalLength);
-  }
-
-  async XORCipher(Uint8Data, XORKey) {
-
-    const Uint8Key = new Uint8Array(XORKey)
-      
-    const result = new Uint8Array(Uint8Data.length)
-
-    //Encrypts data array inputted with XOR encryption
-    for (let i = 0; i < Uint8Data.length; i++) {
-      //XORs original array with key array
-      //Modulo operator used to repeat key used in encryption if key is shorter than data
-      result[i] = Uint8Data[i] ^ Uint8Key[i % Uint8Data.length];
+    generateAESKey() {
+        //Extractable only so that it can be wrapped for each person
+        return crypto.subtle.generateKey({name: "AES-GCM", length: 256}, true, ["encrypt", "decrypt"]);
     }
 
-    return result
-  } 
-
-  async CBCEncrypt(plaintext, XORKey, IV) {
-
-    const Uint8Data = await encryptionManager.padUint8Array(plaintext);
-
-    //Initialises result array with length of input array
-    let result = new Uint8Array(Uint8Data.length);
-    let previousBlock = IV;
-
-    for (let i = 0; i < Uint8Data.length; i += 16) {
-      //Gets current block of 16 bit data
-      const currentBlock = Uint8Data.slice(i, i + 16)
-      //XORs current block of data with IV for first run
-      //XORs current block of data with previous 'encryptedblock' for all runs after first
-      const XORBlock = await encryptionManager.XORCipher(currentBlock, previousBlock)
-      const encryptedBlock = await encryptionManager.XORCipher(XORBlock, XORKey)
-
-      //Appends encrypted block to result
-      result.set(encryptedBlock, i)
-      previousBlock = encryptedBlock;
+    //Encrypts the AES key so that only the owner of the RSA key can use it
+    async wrapAESKey(AESKey, publicKey) {
+        const RSAPublicKey = await crypto.subtle.importKey("jwk", publicKey, RSA, false, ["encrypt"]);
+        const rawKey = await crypto.subtle.exportKey("raw", AESKey);
+        return crypto.subtle.encrypt({name: "RSA-OAEP"}, RSAPublicKey, rawKey);
     }
 
-    const base64String = await arrayBuffertoBase64(result)
-  
-    return base64String
-  }
+    async unwrapAESKey(wrappedKey, RSAPrivateKey) {
+        const rawKey = await crypto.subtle.decrypt({name: "RSA-OAEP"}, RSAPrivateKey, wrappedKey);
+        return crypto.subtle.importKey("raw", rawKey, {name: "AES-GCM"}, false, ["decrypt"]);
+    }
 
-  // CBC Decryption
-  async CBCDecrypt(ciphertext, XORKey, IV) {  
+    //GCM detects any change to the content. The label is not secret, but it is checked too, so the
+    //server cannot pass a message off as going the other way.
+    async encryptData(data, AESKey, label) {
+        const IV = crypto.getRandomValues(new Uint8Array(12));
+        const additionalData = new TextEncoder().encode(label);
+        const content = await crypto.subtle.encrypt({name: "AES-GCM", iv: IV, additionalData}, AESKey, data);
+        return {IV, content};
+    }
 
+    decryptData(content, AESKey, IV, label) {
+        const additionalData = new TextEncoder().encode(label);
+        return crypto.subtle.decrypt({name: "AES-GCM", iv: IV, additionalData}, AESKey, content);
+    }
 
-    const Uint8Data = await Base64toArrayBuffer(ciphertext)
+    //Both people get the same digits, unless someone has swapped one of the keys
+    async securityCode(publicKeyA, publicKeyB) {
+        const keys = [publicKeyA.n, publicKeyB.n].sort().join(".");
+        const hash = new DataView(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(keys)));
+        return [0, 4, 8, 12, 16, 20, 24, 28]
+            .map(offset => String(hash.getUint32(offset) % 100000).padStart(5, "0"))
+            .join(" ");
+    }
 
+    //Puts the file's name and type inside the encrypted content, so the server sees neither
+    packFile(name, type, data) {
+        const header = new TextEncoder().encode(JSON.stringify({name, type}));
+        const packed = new Uint8Array(2 + header.length + data.byteLength);
+        new DataView(packed.buffer).setUint16(0, header.length);
+        packed.set(header, 2);
+        packed.set(new Uint8Array(data), 2 + header.length);
+        return packed;
+    }
 
-    let result = new Uint8Array(Uint8Data.length);
-    let previousBlock = IV;
-
-    for (let i = 0; i < Uint8Data.length; i += 16) {
-      //Gets current block of 16 bit data
-      const currentBlock = Uint8Data.slice(i, i + 16);
-      const decryptedBlock = await encryptionManager.XORCipher(currentBlock, XORKey)
-      //XORs current decrypted block of data with IV for first run
-      //XORs current decrypted block of data with previous 'decryptedblock' for all runs after first
-      const XORBlock = await encryptionManager.XORCipher(decryptedBlock, previousBlock)
-
-      //Appends decrypted block to result
-      result.set(XORBlock, i)
-      previousBlock = currentBlock; 
-    } 
-
-    //Unpads result with PKCS#7 padding
-    const unpaddedResult = await encryptionManager.unpadUint8Array(result);
-
-    return unpaddedResult.buffer;
-
-  }
-
+    unpackFile(buffer) {
+        const length = new DataView(buffer).getUint16(0);
+        const {name, type} = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 2, length)));
+        return {name: String(name), type: String(type), data: buffer.slice(2 + length)};
+    }
 }
 
-export const encryptionManager = new EncryptionManager()
-
-
+export const encryptionManager = new EncryptionManager();

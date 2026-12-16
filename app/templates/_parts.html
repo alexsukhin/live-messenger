@@ -1,0 +1,32 @@
+{% macro flashes() %}
+{% for category, message in get_flashed_messages(with_categories=true) %}
+<p class="flash {{ category }}" role="status">{{ message }}</p>
+{% endfor %}
+{% endmacro %}
+
+{% macro csrf() %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endmacro %}
+
+{% macro conversation(name, draft="") %}
+<div class="scroll" data-role="scroll">
+    <details class="encryption" data-role="encryption" hidden>
+        <summary>Only you and <span data-contact>{{ name }}</span> can read this chat</summary>
+        <p>Messages are locked in your browser before they are sent. To check that no one has swapped your keys,
+        compare this code with <span data-contact>{{ name }}</span> in person or on a call.</p>
+        <p class="code" data-role="code"></p>
+    </details>
+    <p class="notice" data-role="no-key" hidden><span data-contact>{{ name }}</span> has not opened Live Messenger yet.
+    You can write to them once they have.</p>
+    <p class="notice" data-role="key-warning" hidden><span data-contact>{{ name }}</span>'s key has changed. This
+    happens when someone signs in on a new browser. Compare the code above before you send anything private.
+    <button type="button" class="link" data-role="accept-key">OK</button></p>
+    <p class="empty" data-role="empty" hidden>No messages yet.</p>
+    <div data-role="thread" role="log" aria-label="Messages"></div>
+</div>
+<p class="notice bottom" data-role="offline" role="status" hidden>No connection. Trying again.</p>
+<p class="notice bottom" data-role="file-error" role="alert" hidden></p>
+<form class="composer" data-role="composer">
+    <textarea data-role="input" rows="1" maxlength="8000" aria-label="Message to {{ name }}" placeholder="Write a message">{{ draft }}</textarea>
+    <label class="attach">Attach<input type="file" data-role="file" accept="text/plain,application/pdf,image/png,image/jpeg"></label>
+    <button>Send</button>
+</form>
+{% endmacro %}

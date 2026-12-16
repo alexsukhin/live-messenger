@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% import "_parts.html" as parts with context %}
+{% block title %}Live Messenger demo{% endblock %}
+{% block body %}
+<div id="demo" data-showing="alice" data-max-file-bytes="{{ config.DEMO_MAX_FILE_BYTES }}">
+    <header>
+        <h1>Live Messenger</h1>
+        <p>Write as Alice or Bob, and see what the server keeps.</p>
+        <p class="small" id="demo-message" role="status">Making two sets of keys.</p>
+    </header>
+    <div class="switch">
+        <button type="button" data-show="alice" aria-pressed="true">Alice</button>
+        <button type="button" data-show="server" aria-pressed="false">Server</button>
+        <button type="button" data-show="bob" aria-pressed="false">Bob</button>
+    </div>
+    <section id="alice" class="conversation" aria-label="Alice's browser">
+        <header><h2>Alice</h2></header>
+        {{ parts.conversation("Bob", "Are you still free on Friday?") }}
+    </section>
+    <section id="server" aria-label="What the server stores">
+        <header><h2>Server</h2></header>
+        <div class="scroll">
+            <p class="small">It can see who wrote to whom, when and how much. It can't read the words.</p>
+            <p class="empty" id="nothing-stored">Nothing stored yet.</p>
+            <ol id="stored"></ol>
+        </div>
+    </section>
+    <section id="bob" class="conversation" aria-label="Bob's browser">
+        <header><h2>Bob</h2></header>
+        {{ parts.conversation("Alice") }}
+    </section>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/vendor/socket.io.min.js') }}"></script>
+<script type="module" src="{{ url_for('static', filename='js/demo.js') }}"></script>
+{% endblock %}

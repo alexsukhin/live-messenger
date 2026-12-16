@@ -1,155 +1,32 @@
 {% extends "base.html" %}
-
-{% block title %}Profile{% endblock %}
-
+{% import "_parts.html" as parts with context %}
+{% block title %}Your profile{% endblock %}
 {% block content %}
-
-<style>
-    .top-flex {
-        display: flex;
-        background-color: #9fc8ce;
-        align-items: center;
-        height: 50px;
-    }
-
-    .main-flex {
-        display: flex;
-        background-color: #e9eeee;
-        height: 487.5px;
-    }
-</style>
-
-<div class="row" style="margin-top: 20px;">
-    <div class="col-12 top-flex justify-content-between">
-        <div class="p-2 white">Profile Page</div>
-        <a href="/dashboard" class="p-2 white">BACK</a>
+<p class="small"><a href="{{ url_for('routes.dashboard') }}">Back to chats</a></p>
+<h1>Your profile</h1>
+{{ parts.flashes() }}
+<form method="POST">
+    {{ parts.csrf() }}
+    <div class="pair">
+        <label>First name<input name="firstName" maxlength="25" autocomplete="given-name" required value="{{ current_user.firstName }}"></label>
+        <label>Last name<input name="lastName" maxlength="25" autocomplete="family-name" required value="{{ current_user.lastName }}"></label>
     </div>
-    <div class="col-12 main-flex flex-column justify-content-around" style="line-height: 45px;">
-        <div class="p-2" style="margin-top: 30px;">
-            Your name 
-            <button class="btn" style="position: absolute; top: 83px; left: 190px;" data-bs-toggle="modal" data-bs-target="#changeNameModal">
-                <img src="{{ url_for('static', filename='files/pencil2.png') }}" width="60">
-            </button>
-            <br>
-            {{ current_user.firstName }} {{ current_user.lastName }} <hr>
-        </div>
-        <div class="p-2">
-            Your username
-            <button class="btn" style="position: absolute; top: 223px; left: 218px;" data-bs-toggle="modal" data-bs-target="#changeUsernameModal">
-                <img src="{{ url_for('static', filename='files/pencil2.png') }}" width="60">
-            </button>
-            <br>
-            {{ current_user.username }} <hr>
-        </div>
-        <div class="p-2">
-            <button type="button" class="btn" style="background-color: #9fc8ce;" data-bs-toggle="modal" data-bs-target="#changeCipherModal">
-                Change cipher
-            </button>
-        </div>
-        <div class="p-2">
-            <button type="button" class="btn" style="background-color: #9fc8ce;" data-bs-toggle="modal" data-bs-target="#changePasswordModal">
-                Change password
-            </button>
-        </div>
-        <div class="p-2">
-            <a href="/logout" class="button btn" style="background-color: #9fc8ce;">LOGOUT</a>
-        </div>
-    </div>
-    <div class="col-12 main-flex flex-column justify-content-between" style="height: 162.5px;"></div>
-</div>
-
-<!-- modals -->
-
-<div class="modal fade" id="changeNameModal">
-    <div class="modal-dialog">
-         <div class="modal-content">
-            <div class="modal-header">
-                <h5 class="modal-title" id="changeNameModal">Change Name</h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
-            </div>
-            <div class="modal-body">
-                <form method="POST">
-                    <div class="form-floating">
-                        <input type="text" id="firstName" name="firstName" class="form-control" placeholder="Enter first name">
-                        <label for="firstName">First Name</label>
-                    </div>
-                    <p></p>
-                    <div class="form-floating">
-                        <input type="text" id="lastName" name="lastName" class="form-control" placeholder="Enter last name">
-                        <label for="lastName">Last Name</label>
-                    </div>
-                    <p></p>
-                    <button class="btn" name="changeName" id="change-name-button" style="background-color: #9fc8ce; color: white;">Change Name</button>
-                </form>
-            </div>
-        </div>
-    </div>
-</div>
-
-<div class="modal fade" id="changeUsernameModal">
-    <div class="modal-dialog">
-         <div class="modal-content">
-            <div class="modal-header">
-                <h5 class="modal-title" id="changeUsernameModalLabel">Change Username</h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
-            </div>
-            <div class="modal-body">
-                <form method="POST">
-                    <div class="form-floating">
-                        <input type="text" id="username" name="username" class="form-control" placeholder="Enter username">
-                        <label for="username">Username</label>
-                    </div>
-                    <p></p>
-                    <button class="btn" name="changeUsername" id="change-username-button" style="background-color: #9fc8ce; color: white;">Change Username</button>
-                </form>
-            </div>
-        </div>
-    </div>
-</div>
-
-<div class="modal fade" id="changeCipherModal">
-    <div class="modal-dialog">
-         <div class="modal-content">
-            <div class="modal-header">
-                <h5 class="modal-title" id="changeCipherModalLabel">Change Cipher</h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
-            </div>
-            <div class="modal-body">
-                <form method="POST">
-                    <p></p>
-                    <button class="btn" name="changeAES" id="change-AES-cipher" style="background-color: #9fc8ce; color: white;">Change to AES Cipher (Strong)</button>
-                    <p></p> 
-                    <button class="btn" name="changeXOR" id="change-XOR-cipher" style="background-color: #9fc8ce; color: white;">Change to XOR Cipher (Fast)</button>
-                </form>
-            </div>
-        </div>
-    </div>
-</div>
-
-<div class="modal fade" id="changePasswordModal">
-    <div class="modal-dialog">
-         <div class="modal-content">
-            <div class="modal-header">
-                <h5 class="modal-title" id="changePasswordModalLabel">Change Password</h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
-            </div>
-            <div class="modal-body">
-                <form method="POST">
-                    <div class="form-floating">
-                        <input type="password" id="currentPassword" name="currentPassword" class="form-control" placeholder="Enter current password">
-                        <label for="currentPassword">Current Password</label>
-                    </div>
-                    <p></p>
-                    <div class="form-floating">
-                        <input type="password" id="newPassword" name="newPassword" class="form-control" placeholder="Enter new password">
-                        <label for="newPassword">New Password</label>
-                    </div>
-                    <p></p>
-                    <button class="btn" name="changePassword" id="change-password-button" style="background-color: #9fc8ce; color: white;">Change Password</button>
-                </form>
-            </div>
-        </div>
-    </div>
-</div>
-
+    <button class="quiet" name="action" value="name">Save name</button>
+</form>
+<form method="POST">
+    {{ parts.csrf() }}
+    <label>Username<input name="username" minlength="3" maxlength="20" pattern="[A-Za-z0-9_]+" autocapitalize="none" required value="{{ current_user.username }}"></label>
+    <button class="quiet" name="action" value="username">Save username</button>
+</form>
+<form method="POST">
+    {{ parts.csrf() }}
+    <input type="hidden" autocomplete="username" value="{{ current_user.username }}">
+    <label>Current password<input type="password" name="currentPassword" autocomplete="current-password" required></label>
+    <label>New password<input type="password" name="newPassword" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+    <button class="quiet" name="action" value="password">Change password</button>
+</form>
+<form method="POST" action="{{ url_for('routes.logout') }}">
+    {{ parts.csrf() }}
+    <button class="link">Log out</button>
+</form>
 {% endblock %}

@@ -1,111 +1,57 @@
-
+//Keeps this browser's keys, and the last key seen for each contact.
 //https://developer.mozilla.org/en-US/docs/Web/API/IndexedDB_API/Using_IndexedDB
 
-let globalDB = null;
+function request(action) {
+    return new Promise((resolve, reject) => {
+        action.onsuccess = () => resolve(action.result);
+        action.onerror = () => reject(action.error);
+    });
+}
 
-export function openDatabase() {
-
-    if (globalDB) {
-        return Promise.resolve(globalDB);
+function openDatabase() {
+    const opening = indexedDB.open("Messenger", 2);
+    opening.onupgradeneeded = () => {
+        const db = opening.result;
+        //Version 1 held extractable keys that had also been sent to the server, so they are dropped
+        if (db.objectStoreNames.contains("Key")) db.deleteObjectStore("Key");
+        db.createObjectStore("Key", {keyPath: "userID"});
+        db.createObjectStore("Contact", {keyPath: ["userID", "contactID"]});
     };
+    return request(opening);
+}
 
-    return new Promise((resolve, reject) => {
+export class BrowserKeyStore {
+    constructor(userID) {
+        this.userID = userID;
+        this.db = openDatabase();
+    }
 
-            //Creates an IndexedDB database
-            const request = indexedDB.open("Messenger", 1);
-            
-            //Sets up database structure
-            request.onupgradeneeded = (event) => {
-                const db = event.target.result;
-                db.createObjectStore("Key", {keyPath: "userID"});
-            };
-            
-            request.onsuccess = (event) => {
-                const db = event.target.result;
-                globalDB = db;
-                resolve(db)
-            };
-            
-            request.onerror = (event) =>     {
-                console.error("Error opening IndexedDB:", event.target.error);
-                reject(event.target.error);
-            };
+    async store(name, mode = "readonly") {
+        return (await this.db).transaction(name, mode).objectStore(name);
+    }
 
+    async getKeys() {
+        return request((await this.store("Key")).get(this.userID));
+    }
 
-    })
-};
+    async saveKeys({publicKey, privateKey}) {
+        return request((await this.store("Key", "readwrite")).put({userID: this.userID, publicKey, privateKey}));
+    }
 
-export function saveKey(RSAPrivateKey, userID) {
-    return new Promise((resolve, reject) => {
+    async getContactKey(contactID) {
+        return (await request((await this.store("Contact")).get([this.userID, contactID])))?.publicKey;
+    }
 
-        const db = globalDB;
+    async saveContactKey(contactID, publicKey) {
+        return request((await this.store("Contact", "readwrite")).put({userID: this.userID, contactID, publicKey}));
+    }
+}
 
-        if (!db) {
-            console.error("Database not initialised.");
-            return Promise.reject("Database not initialised.");
-        }
-    
-        //Accesses Key storage
-        const transaction = db.transaction(["Key"], "readwrite");
-        const objStore = transaction.objectStore("Key");
-    
-        const key = {
-            userID : userID,
-            RSAPrivateKey: RSAPrivateKey
-        };
-    
-        //Adds data to object store
-        const addRequest = objStore.add(key);
-    
-        addRequest.onsuccess = (event) => {
-            console.log("Private key saved successfully:", event.target.result);
-
-
-            resolve(event.target.result);
-        };
-    
-        addRequest.onerror = (event) => {
-            console.error("Error saving private key:", event.target.error);
-            reject(event.target.error);
-        };
-
-    })
-
-};
-
-export function getPrivateKey(userID) {
-
-    return new Promise((resolve, reject) => {
-        const db = globalDB;
-
-        if (!db) {
-            console.error("Database not initialised.");
-            return Promise.reject("Database not initialised.");
-        }
-
-
-        //Accesses key storage
-        const transaction = db.transaction(["Key"], "readonly");
-        const objStore = transaction.objectStore("Key");
-
-        //Gets key from userID
-        const getRequest = objStore.get(userID);
-
-        getRequest.onsuccess = (event) => {
-            const privateKey = event.target.result;
-
-            if (privateKey == undefined) {
-                resolve(null)
-            } else {
-                resolve(privateKey.RSAPrivateKey);
-            }
-
-        };
-
-        getRequest.onerror = (event) => {
-            console.error("Error retrieving private key:", event.target.error);
-            reject(event.target.error);
-        };
-
-    })
-};
+//The demo keeps its keys in memory, so closing the page destroys them
+export class MemoryKeyStore {
+    contacts = new Map();
+    async getKeys() { return this.keys; }
+    async saveKeys(keys) { this.keys = keys; }
+    async getContactKey(contactID) { return this.contacts.get(contactID); }
+    async saveContactKey(contactID, publicKey) { this.contacts.set(contactID, publicKey); }
+}
