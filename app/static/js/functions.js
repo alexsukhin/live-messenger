@@ -9,6 +9,7 @@ export async function api(path, {method = "GET", body, token} = {}) {
     const response = await fetch(path, {method, headers, body: body && JSON.stringify(body)})
         .catch(() => { throw new Error("No connection."); });
     const data = await response.json().catch(() => ({}));
+    if (response.status === 401 && !token) location.href = "/login";
     if (!response.ok) throw new Error(data.error || "Something went wrong. Try again.");
     return data;
 }

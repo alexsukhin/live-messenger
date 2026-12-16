@@ -10,7 +10,7 @@
         <label>First name<input name="firstName" autocomplete="given-name" maxlength="25" required autofocus value="{{ request.form.firstName }}"></label>
         <label>Last name<input name="lastName" autocomplete="family-name" maxlength="25" required value="{{ request.form.lastName }}"></label>
     </div>
-    <label>Username<input name="username" autocomplete="username" autocapitalize="none" minlength="3" maxlength="20" pattern="[A-Za-z0-9_]+" required value="{{ request.form.username }}"></label>
+    <label>Username<input name="username" autocomplete="username" autocapitalize="none" minlength="3" maxlength="20" pattern="[A-Za-z0-9_]+" title="Letters, numbers and underscores" required value="{{ request.form.username }}"></label>
     <label>Password<input type="password" name="password" autocomplete="new-password" minlength="8" maxlength="128" aria-describedby="password-help" required></label>
     <p class="small" id="password-help">At least 8 characters. It can't be reset if you forget it.</p>
     <button>Sign up</button>

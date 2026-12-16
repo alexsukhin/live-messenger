@@ -1,32 +1,43 @@
 {% extends "base.html" %}
 {% import "_parts.html" as parts with context %}
-{% block title %}Your profile{% endblock %}
+{% block title %}Profile{% endblock %}
 {% block heading %}Profile{% endblock %}
 {% block content %}
 <p class="small"><a href="{{ url_for('routes.dashboard') }}">Back to chats</a></p>
+<div class="person">
+    <span class="initials colour-{{ current_user.id % 5 }}" aria-hidden="true">{{ current_user.firstName[0] }}{{ current_user.lastName[0] }}</span>
+    <p class="names">
+        <span class="username">{{ current_user.username }}</span>
+        <span class="name">{{ current_user.firstName }} {{ current_user.lastName }}</span>
+    </p>
+    <form method="POST" action="{{ url_for('routes.logout') }}">
+        {{ parts.csrf() }}
+        <button class="link">Log out</button>
+    </form>
+</div>
 {{ parts.flashes() }}
-<form method="POST">
+<form class="section" method="POST">
     {{ parts.csrf() }}
+    <h2>Name</h2>
     <div class="pair">
         <label>First name<input name="firstName" maxlength="25" autocomplete="given-name" required value="{{ current_user.firstName }}"></label>
         <label>Last name<input name="lastName" maxlength="25" autocomplete="family-name" required value="{{ current_user.lastName }}"></label>
     </div>
-    <button class="quiet" name="action" value="name">Save name</button>
+    <button name="action" value="name">Save name</button>
 </form>
-<form method="POST">
+<form class="section" method="POST">
     {{ parts.csrf() }}
-    <label>Username<input name="username" minlength="3" maxlength="20" pattern="[A-Za-z0-9_]+" autocapitalize="none" required value="{{ current_user.username }}"></label>
-    <button class="quiet" name="action" value="username">Save username</button>
+    <h2>Username</h2>
+    <label>Username<input name="username" minlength="3" maxlength="20" pattern="[A-Za-z0-9_]+" title="Letters, numbers and underscores" autocapitalize="none" required value="{{ current_user.username }}"></label>
+    <button name="action" value="username">Save username</button>
 </form>
-<form method="POST">
+<form class="section" method="POST">
     {{ parts.csrf() }}
-    <input type="hidden" autocomplete="username" value="{{ current_user.username }}">
+    <h2>Password</h2>
+    <input class="hidden-label" name="username" autocomplete="username" value="{{ current_user.username }}" tabindex="-1" aria-hidden="true" readonly>
     <label>Current password<input type="password" name="currentPassword" autocomplete="current-password" required></label>
-    <label>New password<input type="password" name="newPassword" autocomplete="new-password" minlength="8" maxlength="128" required></label>
-    <button class="quiet" name="action" value="password">Change password</button>
-</form>
-<form method="POST" action="{{ url_for('routes.logout') }}">
-    {{ parts.csrf() }}
-    <button class="link">Log out</button>
+    <label>New password<input type="password" name="newPassword" autocomplete="new-password" minlength="8" maxlength="128" aria-describedby="password-help" required></label>
+    <p class="small" id="password-help">At least 8 characters. Changing it logs out your other browsers.</p>
+    <button name="action" value="password">Change password</button>
 </form>
 {% endblock %}

@@ -45,7 +45,15 @@ export class ChatClient extends EventTarget {
         this.socket = io({auth: {demoToken: this.token}});
         this.socket.on("message", message => this.announce("message", message));
         this.socket.on("connect", () => this.announce("connection", true));
-        this.socket.on("disconnect", () => this.announce("connection", false));
+        this.socket.on("disconnect", reason => {
+            this.announce("connection", false);
+            //The server closes every connection when a password changes. Those still logged in come back,
+            //after a moment for another tab to receive the new login cookie
+            if (reason === "io server disconnect") setTimeout(() => this.socket.connect(), 1000);
+        });
+        this.socket.on("connect_error", () => {
+            if (!this.socket.active) this.announce("refused");
+        });
     }
 
     announce(type, detail) {
@@ -155,6 +163,8 @@ export class ChatView {
             this.deliver({clientID: crypto.randomUUID(), text});
         });
         this.input.addEventListener("input", () => this.resizeInput());
+        window.addEventListener("resize", () => this.resizeInput());
+        this.resizeInput();
         this.input.addEventListener("keydown", event => {
             if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
                 event.preventDefault();
@@ -182,6 +192,7 @@ export class ChatView {
     }
 
     resizeInput() {
+        if (!this.input.offsetParent) return;  //Not on screen, so it has no height to measure
         this.input.style.height = "auto";
         this.input.style.height = `${this.input.scrollHeight}px`;
     }
@@ -246,11 +257,25 @@ export class ChatView {
             this.fill(node, content);
         } catch (error) {
             //fetch reports a lost connection as a TypeError, anything else means the content did not decrypt
-            node.append(element("div", "bubble unreadable", error instanceof TypeError
+            const failedDownload = error instanceof TypeError;
+            if (!failedDownload && this.addToUnreadable(message)) return;
+            node.append(element("div", "bubble unreadable", failedDownload
                 ? "This file could not be downloaded. Reload the page to try again."
                 : "This message can't be opened in this browser."));
+            if (!failedDownload) node.dataset.unreadable = 1;
         }
         this.add(message.senderID, message.timestamp, node);
+    }
+
+    //Several unreadable messages in a row from one person are shown as one
+    addToUnreadable({senderID, timestamp}) {
+        const last = this.lastGroup?.section.lastElementChild;
+        if (!last?.dataset.unreadable || this.lastGroup.senderID !== senderID || this.lastDay !== formatDay(timestamp)) {
+            return false;
+        }
+        last.dataset.unreadable++;
+        last.firstChild.textContent = `${last.dataset.unreadable} messages can't be opened in this browser.`;
+        return true;
     }
 
     fill(node, {text, file}) {

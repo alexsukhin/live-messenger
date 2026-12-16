@@ -48,6 +48,9 @@ class Person:
     def login(self, username, password=PASSWORD):
         return self.post("/login", data={"username": username, "password": password})
 
+    def changePassword(self, new, current=PASSWORD):
+        return self.post("/profile", data={"action": "password", "currentPassword": current, "newPassword": new})
+
     def add(self, other):
         return self.post("/add-user", data={"username": other})
 

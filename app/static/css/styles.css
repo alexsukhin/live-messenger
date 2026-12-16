@@ -54,7 +54,7 @@ button.link { padding: 0; background: none; color: inherit; text-decoration: und
 .flash { margin-bottom: 14px; }
 .flash.error { color: var(--red); }
 .flash.success { color: #1c6b3c; }
-.hidden-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.hidden-label, .card .hidden-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
 .initials {
     display: grid;
@@ -82,11 +82,10 @@ button.link { padding: 0; background: none; color: inherit; text-decoration: und
     border-radius: 8px;
     background: #fff;
 }
-.card > header { padding: 26px 28px 24px; background: var(--teal); color: #fff; }
-.card > header p, .card > header h1 { font-size: 36px; font-weight: 500; line-height: 1.35; }
+.card > header { padding: 26px clamp(20px, 7vw, 28px) 24px; background: var(--teal); color: #fff; }
+.card > header p, .card > header h1 { font-size: clamp(31px, 10vw, 36px); font-weight: 500; line-height: 1.35; }
 .card-body { padding: 20px; }
 .card form, dialog form { display: grid; gap: 14px; justify-items: start; }
-.card form + form { margin-top: 20px; padding-top: 20px; border-top: 1px solid var(--line); }
 .card label, dialog label {
     display: block;
     width: 100%;
@@ -99,13 +98,22 @@ button.link { padding: 0; background: none; color: inherit; text-decoration: und
     cursor: text;
 }
 .card label:focus-within, dialog label:focus-within { border-color: var(--teal); box-shadow: 0 0 0 2px var(--blue); }
-.card input, dialog input { display: block; width: 100%; padding: 0; border: 0; outline: 0; background: none; font-size: 18px; color: var(--ink); }
+.card input:focus, dialog input:focus { outline: 0; } /* the box around it shows the focus */
+.card input, dialog input { display: block; width: 100%; padding: 0; border: 0; background: none; font-size: 18px; color: var(--ink); }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; width: 100%; }
 .below { padding: 18px 16px 48px; text-align: center; line-height: 1.9; }
 .below a { font-weight: 600; text-decoration: none; }
 .below a:hover { text-decoration: underline; }
-.card-body > .small:first-child { margin-bottom: 16px; }
-.people li { display: flex; justify-content: space-between; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.card-body > .small:first-child { margin-bottom: 14px; }
+.after { margin-top: 14px; }
+.person { display: flex; align-items: center; gap: 12px; }
+.card .section { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--line); }
+.person + .flash { margin: 16px 0 0; }
+.people { margin-top: 10px; }
+.people li { padding: 12px 0; border-top: 1px solid var(--line); }
+.people li:last-child { padding-bottom: 0; }
+.people .name { white-space: normal; }
+.people + .empty { margin-top: 10px; }
 
 /* The app: a blue bar across the top, the chat list on the left, the chat on the right */
 #dashboard, #demo {

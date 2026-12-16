@@ -32,6 +32,24 @@ class ChatSocketIO(SocketIO):
         """Looked up on every event, so an expired demo user stops working at once."""
         return queries.getUserByID(session.get("chatUserID"))
 
+    def drop(self, userID):
+        """Closes a user's connections. Browsers that are still logged in connect again by themselves."""
+        for sid, _ in list(self.server.manager.get_participants("/", userRoom(userID))):
+            self.server.disconnect(sid)
+
+    def storageError(self, user, size):
+        """Why this user cannot store another message of this size, or None."""
+        config = current_app.config
+        if not user.demoID:
+            full = queries.getStoredBytes(user.id) + size > config["USER_MAX_BYTES"]
+            return "Your storage is full." if full else None
+        messages, demoBytes, allBytes = queries.getDemoUsage(user.demoID)
+        if messages >= config["DEMO_MAX_MESSAGES"] or demoBytes + size > config["DEMO_MAX_BYTES"]:
+            return "This demo has reached its limit."
+        if allBytes + size > config["DEMO_MAX_TOTAL_BYTES"]:
+            return "The demo is busy. Try again in a few minutes."
+        return None
+
     def handle_connect(self, auth=None):
         token = auth.get("demoToken") if isinstance(auth, dict) else None
         if token:
@@ -77,21 +95,24 @@ class ChatSocketIO(SocketIO):
             return {"error": "That message was not valid."}
 
         config = current_app.config
-        if user.demoID and len(queries.getDemoMessages(user.demoID)) >= config["DEMO_MAX_MESSAGES"]:
-            return {"error": "This demo has reached its message limit."}
-
-        fileName = None
+        text = fileName = None
         if data.get("dataFormat") == "text" and isBase64(content, 17, MAX_TEXT_BYTES):
             size, text = len(content) * 3 // 4 - content.count("="), content
         elif data.get("dataFormat") == "file" and isinstance(content, bytes):
             limit = config["DEMO_MAX_FILE_BYTES"] if user.demoID else config["MAX_FILE_BYTES"]
             if not 17 <= len(content) <= limit:
                 return {"error": f"Files can be up to {limit // (1024 * 1024)} MB."}
-            # The real name and type are inside the encrypted content, so they never reach the server
-            size, text, fileName = len(content), None, uuid.uuid4().hex
-            (Path(config["UPLOAD_DIR"]) / fileName).write_bytes(content)
+            size = len(content)
         else:
             return {"error": "That message is too long."}
+
+        error = self.storageError(user, size)
+        if error:
+            return {"error": error}
+        if text is None:
+            # The real name and type are inside the encrypted content, so they never reach the server
+            fileName = uuid.uuid4().hex
+            (Path(config["UPLOAD_DIR"]) / fileName).write_bytes(content)
 
         messageID, new = queries.insertMessage(chat, clientID, data["dataFormat"], text, fileName, size, IV)
         if not new and fileName:

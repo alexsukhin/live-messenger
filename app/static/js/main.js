@@ -78,6 +78,8 @@ try {
     };
     client.addEventListener("message", updateChatList);
     client.addEventListener("sent", updateChatList);
+    //The server sends this page to the login form, unless the login is still good
+    client.addEventListener("refused", () => location.reload());
     window.addEventListener("hashchange", showChat);
     await updateChatList();
     await showChat();

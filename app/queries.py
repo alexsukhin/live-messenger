@@ -38,6 +38,13 @@ def getUser(username):
     return User(row) if row else None
 
 
+def getUserByLogin(loginID):
+    """Finds the user a login cookie belongs to, unless their password has changed since."""
+    userID = loginID.partition(".")[0]
+    user = getUserByID(int(userID)) if userID.isdecimal() else None
+    return user if user and user.get_id() == loginID else None
+
+
 def updateUsername(userID, username):
     _update("UPDATE users SET Username = ? WHERE UserID = ?", (username, userID))
 
@@ -170,6 +177,13 @@ def messageFor(userID, row):
     }
 
 
+def getStoredBytes(userID):
+    """How much one person has sent."""
+    return getDB().execute(
+        "SELECT COALESCE(SUM(Size), 0) FROM messages JOIN sessions USING (SessionID) WHERE SenderID = ?",
+        (userID,)).fetchone()[0]
+
+
 # Demo
 
 def countDemos():
@@ -185,6 +199,14 @@ def getDemoMessages(demoID):
     return getDB().execute(
         MESSAGE_SELECT + " JOIN users u ON u.UserID = s.SenderID WHERE u.DemoID = ? ORDER BY m.MessageID",
         (demoID,)).fetchall()
+
+
+def getDemoUsage(demoID):
+    """Returns (messages in this demo, bytes in this demo, bytes in all demos)."""
+    return tuple(getDB().execute(
+        """SELECT COUNT(CASE WHEN DemoID = ? THEN 1 END), COALESCE(SUM(CASE WHEN DemoID = ? THEN Size END), 0),
+        COALESCE(SUM(Size), 0) FROM messages JOIN sessions USING (SessionID) JOIN users ON UserID = SenderID
+        WHERE DemoID IS NOT NULL""", (demoID, demoID)).fetchone())
 
 
 def deleteExpiredUsers():

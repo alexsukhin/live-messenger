@@ -1,3 +1,4 @@
+import hashlib
 import time
 
 from flask_login import UserMixin
@@ -13,6 +14,10 @@ class User(UserMixin):
         self.publicRSAKey = row["PublicRSAKey"]
         self.demoID = row["DemoID"]
         self.expiresAt = row["ExpiresAt"]
+
+    def get_id(self):
+        """What the login cookie holds. It changes with the password, so changing that logs out every browser."""
+        return f"{self.id}.{hashlib.sha256((self.passwordHash or '').encode()).hexdigest()[:32]}"
 
     @property
     def expired(self):

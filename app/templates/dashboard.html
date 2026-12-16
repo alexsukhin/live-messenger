@@ -35,7 +35,8 @@
     <h2 id="add-user-title">Add user</h2>
     <form method="POST" action="{{ url_for('routes.addUser') }}">
         {{ parts.csrf() }}
-        <label>Username<input name="username" autocapitalize="none" autocomplete="off" required></label>
+        <label>Username<input name="username" autocapitalize="none" autocomplete="off" maxlength="20" required></label>
+        <p class="small">Ask them for it. They will see you in their chats too.</p>
         <div class="actions">
             <button>Add user</button>
             <button type="button" class="link" id="cancel-add">Cancel</button>

@@ -93,6 +93,14 @@ def test_oversized_files_are_refused(app, people, chat):
     assert "error" in reply
 
 
+def test_storage_per_person_is_limited(app, people, chat):
+    app.config["USER_MAX_BYTES"] = 200  # Ann has already stored 40 + 99 bytes
+    socket = people[0].socket()
+    assert "full" in socket.emit("message", packet(chat["sessionID"], b"f" * 70, "file"), callback=True)["error"]
+    assert socket.emit("message", packet(chat["sessionID"], b"f" * 50, "file"), callback=True)["ok"]
+    assert len(list(Path(app.config["UPLOAD_DIR"]).iterdir())) == 2
+
+
 def test_files_get_random_names_outside_the_web_root(app, people, chat):
     uploads = Path(app.config["UPLOAD_DIR"])
     [stored] = uploads.iterdir()

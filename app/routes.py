@@ -6,6 +6,7 @@ from flask_login import current_user, login_required, login_user, logout_user
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from . import limiter, queries
+from .socket import socketio
 
 routes = Blueprint("routes", __name__)
 
@@ -55,8 +56,10 @@ def signup():
 
 
 @routes.route("/login", methods=["GET", "POST"])
-@limiter.limit("10 per minute", methods=["POST"])
+@limiter.limit("10 per minute; 60 per hour", methods=["POST"])
 def login():
+    if current_user.is_authenticated:
+        return redirect(url_for("routes.dashboard"))
     if request.method == "POST":
         user = queries.getUser(field("username"))
         correct = check_password_hash(user.passwordHash if user else DUMMY_HASH, request.form.get("password", ""))
@@ -70,6 +73,7 @@ def login():
 @routes.post("/logout")
 @login_required
 def logout():
+    socketio.drop(current_user.id)
     logout_user()
     return redirect(url_for("routes.login"))
 
@@ -89,10 +93,9 @@ def addUser():
         flash("No one has that username.", "error")
     elif other.id == current_user.id:
         flash("You cannot add yourself.", "error")
-    elif queries.connectionExists(current_user.id, other.id):
-        flash(f"{other.username} is already in your chats.", "error")
     else:
         queries.insertConnection(current_user.id, other.id)
+        return redirect(url_for("routes.dashboard", _anchor=str(other.id)))
     return redirect(url_for("routes.dashboard"))
 
 
@@ -120,10 +123,14 @@ def profile():
             if not check_password_hash(current_user.passwordHash, request.form.get("currentPassword", "")):
                 error = "Your current password is wrong."
             if not error:
-                queries.updatePassword(current_user.id, generate_password_hash(new))
+                userID = current_user.id
+                queries.updatePassword(userID, generate_password_hash(new))
+                login_user(queries.getUserByID(userID))  # This browser stays logged in, the others do not
+                socketio.drop(userID)
         else:
             error = "Nothing to change."
-        flash(error or "Saved.", "error" if error else "success")
+        saved = "Password changed. Your other browsers are logged out." if action == "password" else "Saved."
+        flash(error or saved, "error" if error else "success")
         return redirect(url_for("routes.profile"))
     return render_template("profile.html")
 

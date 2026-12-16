@@ -40,7 +40,7 @@ def purgeExpired():
 
 @demo.get("/demo")
 def page():
-    return render_template("demo.html", minutes=current_app.config["DEMO_MINUTES"])
+    return render_template("demo.html")
 
 
 @demo.post("/demo/start")

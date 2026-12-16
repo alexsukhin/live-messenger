@@ -1,10 +1,12 @@
 {% extends "base.html" %}
-{% block title %}People you may know{% endblock %}
+{% block title %}Suggestions{% endblock %}
 {% block heading %}Suggestions{% endblock %}
 {% block content %}
 <p class="small"><a href="{{ url_for('routes.dashboard') }}">Back to chats</a></p>
+<p>People your contacts know.</p>
+<p class="flash error" id="suggestions-failed" role="alert" hidden></p>
 <ul class="people" id="recommendations-list" data-user-id="{{ current_user.id }}"></ul>
-<p class="empty" id="no-recommendations" hidden>No one yet. People your contacts talk to will show up here.</p>
+<p class="empty" id="no-recommendations" hidden>No one yet. Add a few people first, and the people they know will show up here.</p>
 {% endblock %}
 {% block scripts %}
 <script type="module" src="{{ url_for('static', filename='js/recommendations.js') }}"></script>
