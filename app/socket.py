@@ -12,6 +12,16 @@ from .demo import userFromToken
 from .views import isBase64
 
 MAX_TEXT_BYTES = 16 * 1024
+MESSAGE_FIELDS = {"sessionID", "clientID", "dataFormat", "cipher", "IV", "salt", "content"}
+
+
+def validCipher(cipher, IV, salt, size):
+    """Each cipher has its own sizes. XOR content is a 32-byte password check, then whole 16-byte blocks."""
+    if cipher == "AES":
+        return isBase64(IV, 12, 12) and salt is None and size >= 17
+    if cipher == "XOR":
+        return isBase64(IV, 16, 16) and isBase64(salt, 16, 16) and size >= 48 and size % 16 == 0
+    return False
 
 
 def userRoom(userID):
@@ -70,6 +80,18 @@ class ChatSocketIO(SocketIO):
         session["openRoom"] = chatRoom(user.id, otherID)
         join_room(session["openRoom"])
         queries.resetNotificationCounter(user.id, otherID)
+        return {"ok": True, "cipher": queries.getCipher(user.id, otherID),
+                "contactCipher": queries.getCipher(otherID, user.id)}
+
+    def handle_choose_cipher(self, otherID, cipher):
+        """Tells the other person what this one now sends with. It changes nothing about how they send."""
+        user = self.chatUser()
+        if user is None or not isinstance(otherID, int) or not queries.connectionExists(user.id, otherID):
+            return {"error": "You are not connected to this user."}
+        if cipher not in ("AES", "XOR"):
+            return {"error": "That is not a cipher."}
+        queries.updateCipher(user.id, otherID, cipher)
+        self.emit("cipher", {"userID": user.id, "cipher": cipher}, to=userRoom(otherID))
         return {"ok": True}
 
     def handle_close_chat(self):
@@ -81,30 +103,34 @@ class ChatSocketIO(SocketIO):
         user = self.chatUser()
         if user is None:
             return {"error": "You are no longer logged in."}
-        if not isinstance(data, dict):
+        if not isinstance(data, dict) or set(data) != MESSAGE_FIELDS:
             return {"error": "That message was not valid."}
 
-        chat = queries.getSession(data["sessionID"]) if isinstance(data.get("sessionID"), int) else None
+        chat = queries.getSession(data["sessionID"]) if isinstance(data["sessionID"], int) else None
         # Only the person who made a session may post to it
         if chat is None or chat["SenderID"] != user.id or \
                 not queries.connectionExists(user.id, chat["RecipientID"]):
             return {"error": "You cannot post to this chat."}
 
-        clientID, IV, content = data.get("clientID"), data.get("IV"), data.get("content")
-        if not isinstance(clientID, str) or not re.fullmatch(r"[0-9a-f-]{36}", clientID) or not isBase64(IV, 12, 12):
+        clientID, content = data["clientID"], data["content"]
+        cipher, IV, salt = data["cipher"], data["IV"], data["salt"]
+        if not isinstance(clientID, str) or not re.fullmatch(r"[0-9a-f-]{36}", clientID):
             return {"error": "That message was not valid."}
 
         config = current_app.config
         text = fileName = None
-        if data.get("dataFormat") == "text" and isBase64(content, 17, MAX_TEXT_BYTES):
+        if data["dataFormat"] == "text" and isBase64(content, 17, MAX_TEXT_BYTES):
             size, text = len(content) * 3 // 4 - content.count("="), content
-        elif data.get("dataFormat") == "file" and isinstance(content, bytes):
+        elif data["dataFormat"] == "file" and isinstance(content, bytes):
             limit = config["DEMO_MAX_FILE_BYTES"] if user.demoID else config["MAX_FILE_BYTES"]
             if not 17 <= len(content) <= limit:
                 return {"error": f"Files can be up to {limit // (1024 * 1024)} MB."}
             size = len(content)
         else:
             return {"error": "That message is too long."}
+
+        if not validCipher(cipher, IV, salt, size):
+            return {"error": "That message was not valid."}
 
         error = self.storageError(user, size)
         if error:
@@ -114,7 +140,8 @@ class ChatSocketIO(SocketIO):
             fileName = uuid.uuid4().hex
             (Path(config["UPLOAD_DIR"]) / fileName).write_bytes(content)
 
-        messageID, new = queries.insertMessage(chat, clientID, data["dataFormat"], text, fileName, size, IV)
+        messageID, new = queries.insertMessage(
+            chat, clientID, data["dataFormat"], text, fileName, size, cipher, IV, salt)
         if not new and fileName:
             (Path(config["UPLOAD_DIR"]) / fileName).unlink(missing_ok=True)
 
@@ -134,4 +161,5 @@ socketio = ChatSocketIO()
 socketio.on_event("connect", socketio.handle_connect)
 socketio.on_event("open-chat", socketio.handle_open_chat)
 socketio.on_event("close-chat", socketio.handle_close_chat)
+socketio.on_event("choose-cipher", socketio.handle_choose_cipher)
 socketio.on_event("message", socketio.handle_message)

@@ -1,4 +1,4 @@
-//All encryption happens here, in the browser, with the built-in Web Crypto API.
+//The default encryption, done in the browser with the built-in Web Crypto API. The XOR cipher is in xor.js.
 //https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto
 
 const RSA = {name: "RSA-OAEP", hash: "SHA-256"};

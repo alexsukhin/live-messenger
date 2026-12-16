@@ -63,10 +63,13 @@ class Person:
             "senderEncryptedAESKey": WRAPPED, "recipientEncryptedAESKey": WRAPPED})
 
 
-def packet(sessionID, content=b"c" * 40, dataFormat="text", clientID=None):
+def packet(sessionID, content=None, dataFormat="text", clientID=None, cipher="AES"):
+    content = content or b"c" * 48
+    b64 = lambda data: base64.b64encode(data).decode()
     return {"sessionID": sessionID, "clientID": clientID or str(uuid.uuid4()), "dataFormat": dataFormat,
-            "IV": base64.b64encode(b"i" * 12).decode(),
-            "content": content if dataFormat == "file" else base64.b64encode(content).decode()}
+            "cipher": cipher, "IV": b64(b"i" * (12 if cipher == "AES" else 16)),
+            "salt": None if cipher == "AES" else b64(b"s" * 16),
+            "content": content if dataFormat == "file" else b64(content)}
 
 
 @pytest.fixture

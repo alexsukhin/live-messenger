@@ -1,11 +1,14 @@
 import {api, arrayBuffertoBase64, Base64toArrayBuffer, element, formatDay, formatTime} from "./functions.js";
 import {encryptionManager} from "./encryption.js";
+import {WrongPasswordError, xorManager} from "./xor.js";
 
 const FILE_TYPES = ["text/plain", "application/pdf", "image/png", "image/jpeg"];
 const GROUP_SECONDS = 5 * 60;
 
 const label = (senderID, recipientID, dataFormat) => `${senderID}>${recipientID}:${dataFormat}`;
 
+
+export class ChangedMessageError extends Error {}
 
 //One signed-in person: their keys, their socket, and encrypting and decrypting for them.
 export class ChatClient extends EventTarget {
@@ -44,6 +47,7 @@ export class ChatClient extends EventTarget {
 
         this.socket = io({auth: {demoToken: this.token}});
         this.socket.on("message", message => this.announce("message", message));
+        this.socket.on("cipher", choice => this.announce("cipher", choice));
         this.socket.on("connect", () => this.announce("connection", true));
         this.socket.on("disconnect", reason => {
             this.announce("connection", false);
@@ -66,8 +70,28 @@ export class ChatClient extends EventTarget {
         this.sessions.clear();
     }
 
-    openChat(contactID) {
-        this.socket.emit("open-chat", contactID);
+    //Returns what the contact says they send with. It is only for showing
+    async openChat(contactID) {
+        const reply = await this.socket.emitWithAck("open-chat", contactID);
+        const {cipher} = await this.keyStore.getChoice(contactID);
+        //This browser decides, so if the server has something else it is put right
+        if (reply.ok && reply.cipher !== cipher) this.socket.emit("choose-cipher", contactID, cipher);
+        return reply.contactCipher;
+    }
+
+    //Only ever called when the user of this browser picks a cipher
+    async chooseCipher(contactID, cipher) {
+        const choice = {...await this.keyStore.getChoice(contactID), cipher};
+        await this.keyStore.saveChoice(contactID, choice);
+        this.socket.emit("choose-cipher", contactID, cipher);
+        return choice;
+    }
+
+    async addPassword(contactID, password) {
+        const choice = await this.keyStore.getChoice(contactID);
+        const updated = {...choice, passwords: [await xorManager.importPassword(password), ...choice.passwords]};
+        await this.keyStore.saveChoice(contactID, updated);
+        return updated;
     }
 
     getContactKey(contactID) {
@@ -100,14 +124,18 @@ export class ChatClient extends EventTarget {
     async send(contactID, outgoing) {
         if (!outgoing.packet) {
             const {sessionID, AESKey} = await this.getSession(contactID);
+            const {cipher} = outgoing;
             const data = outgoing.file
                 ? encryptionManager.packFile(outgoing.file.name, outgoing.file.type, outgoing.file.data)
                 : new TextEncoder().encode(outgoing.text);
             const dataFormat = outgoing.file ? "file" : "text";
-            const {IV, content} = await encryptionManager.encryptData(
-                data, AESKey, label(this.userID, contactID, dataFormat));
+            const details = label(this.userID, contactID, dataFormat);
+            const {IV, salt, content} = cipher === "XOR"
+                ? await xorManager.encryptData(data, (await this.keyStore.getChoice(contactID)).passwords[0], details)
+                : await encryptionManager.encryptData(data, AESKey, details);
             outgoing.packet = {
-                sessionID, dataFormat, clientID: outgoing.clientID, IV: arrayBuffertoBase64(IV),
+                sessionID, dataFormat, cipher, clientID: outgoing.clientID, IV: arrayBuffertoBase64(IV),
+                salt: salt ? arrayBuffertoBase64(salt) : null,
                 content: outgoing.file ? content : arrayBuffertoBase64(content),
             };
         }
@@ -117,23 +145,57 @@ export class ChatClient extends EventTarget {
         return reply;
     }
 
-    async decrypt(message) {
+    async getContent(message) {
+        if (message.dataFormat !== "file") return Base64toArrayBuffer(message.content);
+        const headers = this.token ? {"X-Demo-Token": this.token} : {};
+        const response = await fetch(`/get-file/${message.messageID}`, {headers});
+        if (!response.ok) throw new TypeError("The file could not be downloaded");
+        return response.arrayBuffer();
+    }
+
+    async decryptAES(message, content, IV, details) {
         if (!this.AESKeys.has(message.sessionID)) {
             this.AESKeys.set(message.sessionID, await encryptionManager.unwrapAESKey(
                 Base64toArrayBuffer(message.encryptedAESKey), this.keys.privateKey));
         }
-        let content;
-        if (message.dataFormat === "file") {
-            const headers = this.token ? {"X-Demo-Token": this.token} : {};
-            const response = await fetch(`/get-file/${message.messageID}`, {headers});
-            if (!response.ok) throw new TypeError("The file could not be downloaded");
-            content = await response.arrayBuffer();
-        } else {
-            content = Base64toArrayBuffer(message.content);
+        //The key fits this browser, so if the message does not open, the message is what changed
+        return encryptionManager.decryptData(content, this.AESKeys.get(message.sessionID), IV, details)
+            .catch(() => { throw new ChangedMessageError("This message was changed after it was sent."); });
+    }
+
+    //Tries each password used in this chat, newest first
+    async decryptXOR(message, content, IV, details, passwords) {
+        for (const password of passwords) {
+            try {
+                return await xorManager.decryptData(content, password, IV, Base64toArrayBuffer(message.salt), details);
+            } catch (error) {
+                if (!(error instanceof WrongPasswordError)) throw error;
+            }
         }
-        const data = await encryptionManager.decryptData(
-            content, this.AESKeys.get(message.sessionID), Base64toArrayBuffer(message.IV),
-            label(message.senderID, message.recipientID, message.dataFormat));
+        throw new WrongPasswordError("None of the passwords for this chat open this message.");
+    }
+
+    //Whether a typed password opens a message
+    async opens(message, password) {
+        const key = await xorManager.importPassword(password);
+        return this.decrypt(message, [key]).then(() => true, error => {
+            if (error instanceof WrongPasswordError) return false;
+            throw error;
+        });
+    }
+
+    async decrypt(message, passwords = null) {
+        const content = await this.getContent(message);
+        const IV = Base64toArrayBuffer(message.IV);
+        const details = label(message.senderID, message.recipientID, message.dataFormat);
+        let data;
+        if (message.cipher === "XOR") {
+            const contactID = message.senderID === this.userID ? message.recipientID : message.senderID;
+            passwords ??= (await this.keyStore.getChoice(contactID)).passwords;
+            data = await this.decryptXOR(message, content, IV, details, passwords);
+        } else {
+            data = await this.decryptAES(message, content, IV, details);
+        }
         return message.dataFormat === "file"
             ? {file: encryptionManager.unpackFile(data)}
             : {text: new TextDecoder().decode(data)};
@@ -141,12 +203,30 @@ export class ChatClient extends EventTarget {
 }
 
 
+function unreadableReason(error) {
+    if (error instanceof WrongPasswordError) return "password";
+    if (error instanceof ChangedMessageError) return "changed";
+    return error instanceof TypeError ? "download" : "browser";  //fetch reports a lost connection as a TypeError
+}
+
+function unreadableText(reason, count) {
+    const many = count > 1;
+    const messages = many ? `${count} messages` : "This message";
+    return {
+        password: `${messages} ${many ? "need" : "needs"} the right XOR password.`,
+        changed: `${messages} ${many ? "were" : "was"} changed after being sent, so ${many ? "they were" : "it was"} refused.`,
+        download: `${many ? `${count} files` : "This file"} could not be downloaded. Reload the page to try again.`,
+        browser: `${messages} can't be opened in this browser.`,
+    }[reason];
+}
+
 //One conversation on the page: the messages and the box to write in.
 export class ChatView {
 
-    constructor(root, client, {maxFileBytes}) {
+    constructor(root, client, {maxFileBytes, readyPassword = ""}) {
         this.client = client;
         this.maxFileBytes = maxFileBytes;
+        this.readyPassword = readyPassword;
         this.find = role => root.querySelector(`[data-role=${role}]`);
         this.thread = this.find("thread");
         this.input = this.find("input");
@@ -157,7 +237,7 @@ export class ChatView {
         this.find("composer").addEventListener("submit", event => {
             event.preventDefault();
             const text = this.input.value.trim();
-            if (!text || !this.contact) return;
+            if (!text || !this.contact || !this.choice) return;
             this.input.value = "";
             this.resizeInput();
             this.deliver({clientID: crypto.randomUUID(), text});
@@ -172,6 +252,21 @@ export class ChatView {
             }
         });
         this.find("file").addEventListener("change", event => this.sendFile(event.target));
+
+        this.find("use-aes").onclick = () => this.useAES();
+        this.find("use-xor").onclick = () => this.askPassword();
+        this.find("cancel-password").onclick = () => this.find("password-dialog").close();
+        this.find("change-password").onclick = () => this.showPasswordField(true);
+        this.find("password").addEventListener("input", () => this.showPasswordError(""));
+        this.find("password-form").addEventListener("submit", event => {
+            event.preventDefault();
+            this.submitPassword();
+        });
+        client.addEventListener("cipher", ({detail}) => {
+            if (this.contact?.userID !== detail.userID) return;
+            this.contactCipher = detail.cipher;
+            this.showCipher();
+        });
 
         client.addEventListener("message", ({detail}) => {
             if (this.contact && [detail.senderID, detail.recipientID].includes(this.contact.userID)) {
@@ -198,18 +293,31 @@ export class ChatView {
     }
 
     open(contact) {
-        if (this.contact?.userID !== contact.userID) this.unsent.clear();
+        if (this.contact?.userID !== contact.userID) {
+            this.unsent.clear();
+            this.choice = null;
+            this.contactCipher = "AES";
+        }
         this.contact = contact;
-        this.client.openChat(contact.userID);
+        this.client.openChat(contact.userID).then(cipher => {
+            if (this.contact !== contact || !cipher) return;
+            this.contactCipher = cipher;
+            this.showCipher();
+        });
         return this.inOrder(() => this.load(contact));
     }
 
     async load(contact) {
         if (this.contact !== contact) return;
-        const [messages, contactKey] = await Promise.all([
-            this.client.api(`/get-chat-messages/${contact.userID}`), this.client.getContactKey(contact.userID)]);
+        const [messages, contactKey, choice] = await Promise.all([
+            this.client.api(`/get-chat-messages/${contact.userID}`), this.client.getContactKey(contact.userID),
+            this.client.keyStore.getChoice(contact.userID)]);
         if (this.contact !== contact) return;  //Another chat was opened in the meantime
 
+        this.choice = choice;
+        this.theirXORMessage = null;
+        this.hasXOR = messages.some(message => message.cipher === "XOR");
+        this.showCipher();
         this.thread.replaceChildren();
         this.shown.clear();
         this.lastGroup = this.lastDay = null;
@@ -219,7 +327,7 @@ export class ChatView {
             if (this.contact !== contact) return;
         }
         this.find("empty").hidden = messages.length > 0;
-        for (const outgoing of this.unsent.values()) this.add(this.client.userID, outgoing.timestamp, outgoing.node);
+        for (const outgoing of this.unsent.values()) this.add(this.client.userID, outgoing.timestamp, outgoing.node, outgoing.cipher);
     }
 
     //The note at the top of every chat, and a warning if the contact's key is not the one seen before
@@ -245,36 +353,126 @@ export class ChatView {
         }
     }
 
+    //The bar that says which cipher each person sends with
+    showCipher() {
+        if (!this.choice) return;
+        const {firstName} = this.contact;
+        const [mine, theirs] = [this.choice.cipher, this.contactCipher];
+        const XOR = "XOR, which is not secure";
+        this.find("cipher-status").textContent = mine === theirs
+            ? `You both send with ${mine === "XOR" ? XOR : mine}.`
+            : `You send with ${mine === "XOR" ? XOR : mine}. ${firstName} sends with ${theirs === "XOR" ? XOR : theirs}.`;
+        this.find("use-aes").setAttribute("aria-pressed", mine === "AES");
+        this.find("use-xor").setAttribute("aria-pressed", mine === "XOR");
+
+        const anyXOR = this.hasXOR || mine === "XOR" || theirs === "XOR";
+        this.find("private-note").hidden = anyXOR;
+        this.find("xor-note").hidden = !anyXOR;
+    }
+
+    async useAES() {
+        if (!this.choice) return;
+        //At once, so that a message sent straight after the click already uses AES
+        this.choice = {...this.choice, cipher: "AES"};
+        this.showCipher();
+        await this.client.chooseCipher(this.contact.userID, "AES");
+    }
+
+    //Opens the dialog, either to choose XOR or to open messages that are locked with it
+    askPassword(lockedMessage = null) {
+        if (!this.choice || (!lockedMessage && this.choice.cipher === "XOR")) return;
+        this.lockedMessage = lockedMessage;
+        this.find("password-title").textContent = lockedMessage ? "Open XOR messages" : "Use XOR in this chat?";
+        this.find("xor-warning").hidden = !!lockedMessage;
+        this.find("password").value = this.readyPassword;
+        this.find("password-submit").textContent = lockedMessage ? "Open" : "Use XOR";
+        this.showPasswordField(!!lockedMessage || !!this.readyPassword || !this.choice.passwords.length);
+        this.showPasswordError("");
+        this.find("password-dialog").showModal();
+    }
+
+    showPasswordField(visible) {
+        this.find("password-field").hidden = !visible;
+        this.find("password").required = visible;
+        this.find("change-password").hidden = visible;
+        if (visible) this.find("password").focus();
+    }
+
+    showPasswordError(text) {
+        this.find("password-error").textContent = text;
+        this.find("password-error").hidden = !text;
+        this.mismatched = false;
+        if (!this.lockedMessage) this.find("password-submit").textContent = "Use XOR";
+    }
+
+    async submitPassword() {
+        const {contact, client, lockedMessage} = this;
+        if (!this.find("password-field").hidden) {
+            const password = this.find("password").value.trim();
+            if (password.length < 8) return this.showPasswordError("Use at least 8 characters.");
+
+            //A message from the other person shows whether the password matches theirs
+            const example = lockedMessage ?? this.theirXORMessage;
+            try {
+                if (example && !this.mismatched && !await client.opens(example, password)) {
+                    if (lockedMessage) {
+                        return this.showPasswordError("That password does not open this message. Check it and try again.");
+                    }
+                    this.showPasswordError(`${contact.firstName} last used a different password. Try again, or start using this one.`);
+                    this.find("password-submit").textContent = "Use this one";
+                    this.mismatched = true;
+                    return;
+                }
+            } catch (error) {
+                return this.showPasswordError("That could not be checked. Try again.");
+            }
+            await client.addPassword(contact.userID, password);
+        }
+        if (!lockedMessage) await client.chooseCipher(contact.userID, "XOR");
+        this.find("password-dialog").close();
+        this.find("password").value = "";
+        if (this.contact === contact) await this.open(contact);
+    }
+
     async receive(message, live = false) {
         const other = message.senderID === this.client.userID ? message.recipientID : message.senderID;
         if (this.contact?.userID !== other || this.shown.has(message.messageID)) return;
         this.shown.add(message.messageID);
         this.unsent.delete(message.clientID);
+        if (message.cipher === "XOR") {
+            if (message.senderID === other) this.theirXORMessage = message;
+            this.hasXOR = true;
+            this.showCipher();
+        }
         const node = element("div", live ? "message arriving" : "message");
         try {
             const content = await this.client.decrypt(message);
             if (live) await this.beforeShowing?.(message, content);
             this.fill(node, content);
         } catch (error) {
-            //fetch reports a lost connection as a TypeError, anything else means the content did not decrypt
-            const failedDownload = error instanceof TypeError;
-            if (!failedDownload && this.addToUnreadable(message)) return;
-            node.append(element("div", "bubble unreadable", failedDownload
-                ? "This file could not be downloaded. Reload the page to try again."
-                : "This message can't be opened in this browser."));
-            if (!failedDownload) node.dataset.unreadable = 1;
+            if (live) await this.beforeShowing?.(message, null);
+            const reason = unreadableReason(error);
+            if (this.addToUnreadable(message, reason)) return;
+            const bubble = element("div", "bubble unreadable");
+            bubble.append(element("span", "", unreadableText(reason, 1)));
+            if (reason === "password") {
+                const unlock = element("button", "link", "Enter password");
+                unlock.onclick = () => this.askPassword(message);
+                bubble.append(" ", unlock);
+            }
+            node.append(bubble);
+            Object.assign(node.dataset, {reason, unreadable: 1});
         }
-        this.add(message.senderID, message.timestamp, node);
+        this.add(message.senderID, message.timestamp, node, message.cipher);
     }
 
     //Several unreadable messages in a row from one person are shown as one
-    addToUnreadable({senderID, timestamp}) {
+    addToUnreadable({senderID, timestamp, cipher}, reason) {
         const last = this.lastGroup?.section.lastElementChild;
-        if (!last?.dataset.unreadable || this.lastGroup.senderID !== senderID || this.lastDay !== formatDay(timestamp)) {
-            return false;
-        }
+        if (last?.dataset.reason !== reason || this.lastGroup.senderID !== senderID || this.lastGroup.cipher !== cipher
+            || this.lastDay !== formatDay(timestamp)) return false;
         last.dataset.unreadable++;
-        last.firstChild.textContent = `${last.dataset.unreadable} messages can't be opened in this browser.`;
+        last.querySelector("span").textContent = unreadableText(reason, last.dataset.unreadable);
         return true;
     }
 
@@ -298,8 +496,8 @@ export class ChatView {
         bubble.append(link);
     }
 
-    //Messages from one person within five minutes share a name and time. A new day starts with its date.
-    add(senderID, timestamp, node) {
+    //Messages from one person within five minutes share a name, time and cipher. A new day starts with its date.
+    add(senderID, timestamp, node, cipher) {
         const day = formatDay(timestamp);
         if (day !== this.lastDay) {
             this.thread.append(element("p", "day", day));
@@ -307,15 +505,15 @@ export class ChatView {
             this.lastGroup = null;
         }
         const group = this.lastGroup;
-        if (!group || group.senderID !== senderID || timestamp - group.timestamp > GROUP_SECONDS) {
+        if (!group || group.senderID !== senderID || group.cipher !== cipher || timestamp - group.timestamp > GROUP_SECONDS) {
             const mine = senderID === this.client.userID;
             const section = element("section", mine ? "group mine" : "group");
             const header = element("h3");
             header.append(element("span", "hidden-label", mine ? "You" : this.contact.firstName));
-            header.append(element("time", "", formatTime(timestamp)));
+            header.append(element("time", "", formatTime(timestamp)), ` ${cipher}`);
             section.append(header);
             this.thread.append(section);
-            this.lastGroup = {senderID, timestamp, section};
+            this.lastGroup = {senderID, timestamp, cipher, section};
         }
         this.lastGroup.section.append(node);
         this.find("empty").hidden = true;
@@ -331,12 +529,13 @@ export class ChatView {
         if (!outgoing.node) {
             outgoing.node = element("div", "message arriving");
             outgoing.contactID = this.contact.userID;
+            outgoing.cipher = this.choice.cipher;
             outgoing.timestamp = Date.now() / 1000;
             this.fill(outgoing.node, outgoing);
             outgoing.status = element("p", "status");
             outgoing.node.append(outgoing.status);
             this.unsent.set(outgoing.clientID, outgoing);
-            this.add(this.client.userID, outgoing.timestamp, outgoing.node);
+            this.add(this.client.userID, outgoing.timestamp, outgoing.node, outgoing.cipher);
         }
         outgoing.status.textContent = "Sending";
         outgoing.status.classList.remove("failed");
@@ -364,7 +563,7 @@ export class ChatView {
         input.value = "";
         const error = this.find("file-error");
         error.hidden = true;
-        if (!file || !this.contact) return;
+        if (!file || !this.contact || !this.choice) return;
         if (!FILE_TYPES.includes(file.type)) {
             error.textContent = "You can send PNG, JPEG, PDF and plain text files.";
         } else if (file.size > this.maxFileBytes - 1024) {

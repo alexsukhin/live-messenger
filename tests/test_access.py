@@ -67,7 +67,7 @@ def test_only_the_session_maker_can_post_to_it(people, chat):
 
 def test_socket_open_chat_needs_a_connection(people):
     ann, ben, cat, _ = people
-    assert cat.socket().emit("open-chat", ben.id, callback=True) == {"ok": True}
+    assert cat.socket().emit("open-chat", ben.id, callback=True)["ok"]
     assert "error" in cat.socket().emit("open-chat", ann.id, callback=True)
 
 
@@ -94,7 +94,7 @@ def test_oversized_files_are_refused(app, people, chat):
 
 
 def test_storage_per_person_is_limited(app, people, chat):
-    app.config["USER_MAX_BYTES"] = 200  # Ann has already stored 40 + 99 bytes
+    app.config["USER_MAX_BYTES"] = 200  # Ann has already stored 48 + 99 bytes
     socket = people[0].socket()
     assert "full" in socket.emit("message", packet(chat["sessionID"], b"f" * 70, "file"), callback=True)["error"]
     assert socket.emit("message", packet(chat["sessionID"], b"f" * 50, "file"), callback=True)["ok"]

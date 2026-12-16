@@ -83,7 +83,7 @@ def test_demo_limits(app, pair):
 
 @pytest.mark.parametrize("setting", ["DEMO_MAX_BYTES", "DEMO_MAX_TOTAL_BYTES"])
 def test_demo_storage_is_limited(app, people, chat, pair, setting):
-    app.config[setting] = 100  # the real chat's 139 bytes do not count
+    app.config[setting] = 100  # the real chat's 147 bytes do not count
     assert send(*pair, content=b"f" * 60, dataFormat="file")["ok"]
     assert "error" in send(*pair, content=b"f" * 60, dataFormat="file")
     assert "error" in send(pair[1], pair[0], content=b"f" * 60, dataFormat="file")

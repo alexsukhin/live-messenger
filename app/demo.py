@@ -75,6 +75,7 @@ def serverView():
         messages.append({
             "messageID": row["MessageID"], "sender": names[row["SenderID"]], "recipient": names[row["RecipientID"]],
             "timestamp": row["Timestamp"], "dataFormat": row["DataFormat"], "size": row["Size"],
+            "cipher": row["Cipher"],
             "content": content[:600],
         })
     return jsonify(messages=messages)

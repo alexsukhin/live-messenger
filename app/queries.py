@@ -114,6 +114,17 @@ def resetNotificationCounter(userID, fromID):
             (userID, fromID))
 
 
+def getCipher(userID, otherID):
+    """What userID last chose to send to otherID with."""
+    row = getDB().execute(
+        "SELECT Cipher FROM connections WHERE SenderID = ? AND RecipientID = ?", (userID, otherID)).fetchone()
+    return row["Cipher"]
+
+
+def updateCipher(userID, otherID, cipher):
+    _update("UPDATE connections SET Cipher = ? WHERE SenderID = ? AND RecipientID = ?", (cipher, userID, otherID))
+
+
 # Sessions
 
 def insertSession(senderID, recipientID, senderKey, recipientKey):
@@ -135,13 +146,13 @@ MESSAGE_SELECT = """SELECT m.*, s.SenderID, s.RecipientID, s.SenderEncryptedAESK
     FROM messages m JOIN sessions s ON s.SessionID = m.SessionID"""
 
 
-def insertMessage(chat, clientID, dataFormat, content, filePath, size, IV):
+def insertMessage(chat, clientID, dataFormat, content, filePath, size, cipher, IV, salt):
     """Returns (message ID, whether it is new). A retry returns the first copy."""
     db = getDB()
     cursor = db.execute(
-        """INSERT INTO messages (SessionID, ClientID, DataFormat, EncryptedContent, FilePath, Size, IV)
-        VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (SessionID, ClientID) DO NOTHING""",
-        (chat["SessionID"], clientID, dataFormat, content, filePath, size, IV))
+        """INSERT INTO messages (SessionID, ClientID, DataFormat, EncryptedContent, FilePath, Size, Cipher, IV, Salt)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (SessionID, ClientID) DO NOTHING""",
+        (chat["SessionID"], clientID, dataFormat, content, filePath, size, cipher, IV, salt))
     new = cursor.rowcount == 1
     if new:
         db.execute(
@@ -171,7 +182,8 @@ def messageFor(userID, row):
     return {
         "messageID": row["MessageID"], "sessionID": row["SessionID"], "clientID": row["ClientID"],
         "senderID": row["SenderID"], "recipientID": row["RecipientID"],
-        "dataFormat": row["DataFormat"], "content": row["EncryptedContent"], "IV": row["IV"],
+        "dataFormat": row["DataFormat"], "content": row["EncryptedContent"],
+        "cipher": row["Cipher"], "IV": row["IV"], "salt": row["Salt"],
         "timestamp": row["Timestamp"],
         "encryptedAESKey": row["SenderEncryptedAESKey"] if mine else row["RecipientEncryptedAESKey"],
     }

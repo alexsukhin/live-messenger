@@ -13,7 +13,7 @@ async function showStored(token) {
     stored.replaceChildren(...messages.map(row => {
         const item = element("li");
         const summary = element("p", "", `${row.sender} to ${row.recipient}, ${formatTime(row.timestamp)}`);
-        summary.append(element("span", "", `${row.size} bytes`));
+        summary.append(element("span", "", `${row.cipher}, ${row.size} bytes`));
         item.append(summary, element("code", "", row.content));
         return item;
     }));
@@ -42,9 +42,11 @@ async function crossOver(message, content, senderSide, whenStored) {
         end = {left: thread.left, top: box(`#${receiverSide} .scroll`).bottom - height - 20};
     }
 
-    const words = content.text ?? content.file.name;
+    const words = bubbles[bubbles.length - 1].textContent;
     const cipher = message.content ?? message.IV.repeat(4);
     const strips = [[0, server.left, words], [server.left, server.right, cipher], [server.right, innerWidth, words]];
+    //Without the right password, it stays scrambled on the far side
+    if (!content) strips[senderSide === "alice" ? 2 : 0][2] = cipher;
     const animations = strips.map(([left, right, text], index) => {
         const strip = element("div", "crossing");
         const bubble = element("div", index === 1 ? "bubble cipher" : "bubble", text);
@@ -67,10 +69,13 @@ async function start() {
     const clients = users.map(user => new ChatClient({
         userID: user.userID, token: user.token, keyStore: new MemoryKeyStore()}));
     await Promise.all(clients.map(client => client.start()));
+    //Alice and Bob have already agreed on an XOR password, so a visitor only has to switch
+    await Promise.all(clients.map((client, index) =>
+        client.addPassword(users[1 - index].userID, page.dataset.password)));
 
     for (const [index, client] of clients.entries()) {
         const view = new ChatView(document.getElementById(index ? "bob" : "alice"), client,
-            {maxFileBytes: Number(page.dataset.maxFileBytes)});
+            {maxFileBytes: Number(page.dataset.maxFileBytes), readyPassword: page.dataset.password});
         await view.open(users[1 - index]);
         view.beforeShowing = (message, content) =>
             crossOver(message, content, index ? "alice" : "bob", () => showStored(users[0].token));
@@ -84,7 +89,7 @@ async function start() {
         again.onclick = () => location.reload();
         message.append(again);
         stored.replaceChildren();
-        page.querySelectorAll("textarea, .composer button, input").forEach(control => { control.disabled = true; });
+        page.querySelectorAll("textarea, button:not([data-show], .link), input").forEach(control => { control.disabled = true; });
     }, expiresAt * 1000 - Date.now());
 }
 

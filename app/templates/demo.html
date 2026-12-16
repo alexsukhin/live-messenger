@@ -2,10 +2,10 @@
 {% import "_parts.html" as parts with context %}
 {% block title %}Live Messenger demo{% endblock %}
 {% block body %}
-<div id="demo" data-showing="alice" data-max-file-bytes="{{ config.DEMO_MAX_FILE_BYTES }}">
+<div id="demo" data-showing="alice" data-password="canal bridge 7" data-max-file-bytes="{{ config.DEMO_MAX_FILE_BYTES }}">
     <header class="title">
         <h1>Live Messenger</h1>
-        <p>Write as Alice or Bob, and see what the server keeps.</p>
+        <p>Write as Alice or Bob, switch ciphers, and see what the server keeps.</p>
         <p id="demo-message" role="status">Making two sets of keys.</p>
     </header>
     <div class="switch">
@@ -20,7 +20,7 @@
     <section id="server" aria-label="What the server stores">
         <header class="bar"><h2>What the server sees</h2></header>
         <div class="scroll">
-            <p class="small">Who wrote to whom, when and how much, but not the words.</p>
+            <p class="small">Who wrote to whom, when and how much. The words are scrambled, but XOR can be undone without the password.</p>
             <p class="empty" id="nothing-stored">Nothing stored yet.</p>
             <ol id="stored"></ol>
         </div>

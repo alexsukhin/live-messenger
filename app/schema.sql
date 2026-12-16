@@ -17,6 +17,8 @@ CREATE TABLE IF NOT EXISTS connections (
     RecipientID INTEGER NOT NULL REFERENCES users(UserID) ON DELETE CASCADE,
     NotificationCounter INTEGER NOT NULL DEFAULT 0,
     LastActivity INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+    -- What the sender chose to send with. Only for showing to the recipient: browsers never obey it.
+    Cipher TEXT NOT NULL DEFAULT 'AES' CHECK (Cipher IN ('AES', 'XOR')),
     PRIMARY KEY (SenderID, RecipientID)
 );
 
@@ -39,6 +41,8 @@ CREATE TABLE IF NOT EXISTS messages (
     Size INTEGER NOT NULL,
     IV TEXT NOT NULL,
     Timestamp INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+    Cipher TEXT NOT NULL DEFAULT 'AES' CHECK (Cipher IN ('AES', 'XOR')),
+    Salt TEXT CHECK ((Cipher = 'XOR') = (Salt IS NOT NULL)),
     UNIQUE (SessionID, ClientID)
 );
 

@@ -7,9 +7,16 @@
 {% macro csrf() %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endmacro %}
 
 {% macro conversation(name, draft="") %}
+<div class="cipher-bar">
+    <p data-role="cipher-status" role="status"></p>
+    <div class="cipher-switch" role="group" aria-label="Send with">
+        <button type="button" data-role="use-aes" aria-pressed="true">AES</button>
+        <button type="button" data-role="use-xor" aria-pressed="false">XOR</button>
+    </div>
+</div>
 <div class="scroll" data-role="scroll">
     <details class="encryption" data-role="encryption" hidden>
-        <summary>Only you and <span data-contact>{{ name }}</span> can read this chat</summary>
+        <summary><span data-role="private-note">Only you and <span data-contact>{{ name }}</span> can read this chat</span><span data-role="xor-note" hidden>XOR messages in this chat are not secure</span></summary>
         <p>Messages are locked in your browser before they are sent. To check that no one has swapped your keys,
         compare this code with <span data-contact>{{ name }}</span> in person or on a call.</p>
         <p class="code" data-role="code"></p>
@@ -29,4 +36,21 @@
     <textarea data-role="input" rows="1" maxlength="8000" aria-label="Message to {{ name }}" placeholder="Enter message">{{ draft }}</textarea>
     <button>Send</button>
 </form>
+<dialog data-role="password-dialog" aria-label="XOR password">
+    <h2 data-role="password-title"></h2>
+    <form data-role="password-form">
+        <p data-role="xor-warning">This is the cipher Alex wrote to learn how ciphers work. <strong>It is not secure:</strong>
+        someone who can guess part of a message can read all of it. Use AES for anything private.</p>
+        <div data-role="password-field">
+            <label>Password you both know<input type="text" data-role="password" maxlength="128" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+            <p class="small">Agree on it in person, not in this chat. Don't use it anywhere else. It stays in this browser.</p>
+        </div>
+        <p class="flash error" data-role="password-error" role="alert" hidden></p>
+        <div class="actions">
+            <button data-role="password-submit">Use XOR</button>
+            <button type="button" class="link" data-role="cancel-password">Cancel</button>
+            <button type="button" class="link" data-role="change-password" hidden>Change password</button>
+        </div>
+    </form>
+</dialog>
 {% endmacro %}

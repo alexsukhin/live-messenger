@@ -1,7 +1,7 @@
 # Live Messenger
 
 A web messenger with end-to-end encryption. Messages and files are encrypted in the browser, and the server only
-stores and passes on ciphertext. I built it in 2023 for my A Level Computer Science NEA, and have since reworked its
+stores and passes on ciphertext. Each chat can switch between AES and an XOR cipher I wrote myself. I built it in 2023 for my A Level Computer Science NEA, and have since reworked its
 security and interface.
 
 [Watch the original demo video](https://www.youtube.com/watch?v=veE5JJDMINc) or
@@ -34,7 +34,10 @@ Settings are optional and listed in `.env.example`. To run the tests:
 ```
 .venv\Scripts\pip install -r requirements-dev.txt
 .venv\Scripts\python -m pytest
+bun test
 ```
+
+The second command tests the ciphers and needs [Bun](https://bun.sh).
 
 ## How it works
 
@@ -45,7 +48,9 @@ Settings are optional and listed in `.env.example`. To run the tests:
 | Live messages (Socket.IO) | `app/socket.py` |
 | Demo | `app/demo.py` |
 | Database (SQLite) | `app/schema.sql`, `app/queries.py`, `app/db.py` |
-| Encryption and key storage | `app/static/js/encryption.js`, `app/static/js/indexeddb.js` |
+| AES encryption | `app/static/js/encryption.js` |
+| My XOR cipher | `app/static/js/xor.js` |
+| Keys and choices kept in the browser | `app/static/js/indexeddb.js` |
 | Sending, receiving and showing a chat | `app/static/js/chat.js` |
 | Suggestions (tree and breadth-first search) | `app/static/js/connections.js`, `app/static/js/recommendations.js` |
 
@@ -55,9 +60,51 @@ Settings are optional and listed in `.env.example`. To run the tests:
 3. Each message or file is encrypted with AES-GCM and a new random IV. A file's name and type are encrypted with it.
 4. The server checks that you own the session, stores the ciphertext and passes it to the other person.
 
+## The XOR cipher
+
+Every chat starts with AES. Either person can switch what they send to XOR, the cipher I wrote for the NEA. Both see
+which cipher each of them is using, and each message is marked with the one it was sent with, so old messages still open
+after a switch.
+
+1. Both people type in a password they agreed on in person.
+2. Each message gets a random 16-byte salt and IV. PBKDF2 turns the password and salt into a 16-byte key.
+3. The message is padded to whole 16-byte blocks (PKCS#7).
+4. Each block is XORed with the encrypted block before it, or the IV for the first one, and then with the key. This is
+   CBC mode, with XOR where a real block cipher would go.
+
+**It is not secure.** XOR can be undone by anyone who knows two of its three parts. The server has the IV and the
+ciphertext, so the key is `first block of text XOR IV XOR first encrypted block`. Anyone who knows or guesses 16
+characters in a row that fill one block, such as a usual greeting or the start of a file, gets the key and with it the
+rest of that message. It also has no way to notice changes: flipping a bit of the ciphertext flips the same bit of the
+text, so a message can be altered without the password and still opens. The padding gives away part of the key every time. `tests/cipher.test.js` has a test that does
+this. A new salt gives each message its own key, so one broken message does not open the others. PBKDF2 also runs only
+1,000 rounds, as in the original, so a short password can be guessed quickly.
+
+AES does not have these problems: knowing the text and its ciphertext does not help to find the key, and GCM refuses a
+message that was changed. That is why it is the default.
+
+**Wrong passwords.** About 1 in 256 wrong passwords leaves padding that looks right, so padding can't be used to tell.
+Each message starts with an HMAC-SHA-256 of the salt, sender and recipient, made with a second key from the same PBKDF2
+output. If it doesn't match, the password is wrong. This second key stays safe even if the XOR key is worked out. The
+check leaves out the text on purpose, because the original cipher had no protection against changes and the demo shows
+what that means.
+
+**The server's part.** It stores the cipher name and salt, and never gets the password or anything that gives it away
+directly. The browser keeps the password as a key that scripts can't read back. The server passes on what each person
+chose so the other can see it, but a browser only sends with XOR after its own user picks it.
+
+Compared with 2023, the cipher gives the same output for the same key and IV. These things changed:
+
+- The server used to be sent the password's SHA-256 hash, which was what the key was made from, so it could read
+  everything.
+- Padding is now checked when it is removed, and a wrong password gives a message and not garbled text.
+- The cipher is saved with each message. It used to be taken from the session, so a switch in the middle could mislabel
+  messages.
+- The key was repeated using the length of the data and not of the key. This never showed, because both were 16 bytes.
+
 ## Decisions
 
-- **AES-GCM, not CBC.** CBC hides a message but does not show that it was altered. GCM refuses to decrypt it. The
+- **AES-GCM, not AES-CBC.** CBC hides a message but does not show that it was altered. GCM refuses to decrypt it. The
   sender, recipient and kind of message are checked too.
 - **One AES key per chat and page load, not per message.** It is simple and fast, but it means no forward secrecy.
 - **Keys stay in one browser.** There is no backup, so a new browser cannot read old messages. A backup the server could
@@ -68,6 +115,7 @@ Settings are optional and listed in `.env.example`. To run the tests:
 
 ## What it does not protect against
 
+- **Anything sent with XOR.** See above.
 - **The server itself.** It hands out the public keys and the JavaScript, so a dishonest server could swap either.
   Comparing the code at the top of a chat reveals a swapped key, but not changed JavaScript.
 - **Forged messages.** Messages are not signed. Anyone with your public key and control of the server could make one
@@ -83,8 +131,7 @@ use it for anything that matters.
 
 - The 2023 version sent a copy of each private key to the server, so the server could have read everything. The route
   and the column are gone.
-- It had its own XOR cipher as a second option. That was good practice for writing a cipher but not secure, so it has
-  been removed. It is still in the git history.
+- The XOR cipher is still here, but its password no longer reaches the server in any form.
 - Passwords were plain SHA-256 and are now salted scrypt.
 - AES-CBC became AES-GCM, and MySQL became SQLite.
 - Routes and socket events now check who is asking, and forms are protected against CSRF.
@@ -92,7 +139,8 @@ use it for anything that matters.
 - Files have random names outside the web root. They can be up to 5 MB each and 100 MB per person.
 - The interface keeps the original look without Bootstrap, and now works on a phone. The demo and the tests are new.
 
-Databases from the 2023 version can't be carried over.
+Databases from the 2023 version can't be carried over. Ones made since the move to SQLite are upgraded when the app
+starts.
 
 ## Putting it online
 

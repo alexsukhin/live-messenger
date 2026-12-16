@@ -1,4 +1,4 @@
-//Keeps this browser's keys, and the last key seen for each contact.
+//Keeps this browser's keys, the last key seen for each contact, and the cipher chosen for each chat.
 //https://developer.mozilla.org/en-US/docs/Web/API/IndexedDB_API/Using_IndexedDB
 
 function request(action) {
@@ -9,16 +9,29 @@ function request(action) {
 }
 
 function openDatabase() {
-    const opening = indexedDB.open("Messenger", 2);
-    opening.onupgradeneeded = () => {
+    const opening = indexedDB.open("Messenger", 3);
+    opening.onupgradeneeded = ({oldVersion}) => {
         const db = opening.result;
-        //Version 1 held extractable keys that had also been sent to the server, so they are dropped
-        if (db.objectStoreNames.contains("Key")) db.deleteObjectStore("Key");
-        db.createObjectStore("Key", {keyPath: "userID"});
-        db.createObjectStore("Contact", {keyPath: ["userID", "contactID"]});
+        if (oldVersion < 2) {
+            //Version 1 held extractable keys that had also been sent to the server, so they are dropped
+            if (db.objectStoreNames.contains("Key")) db.deleteObjectStore("Key");
+            db.createObjectStore("Key", {keyPath: "userID"});
+            db.createObjectStore("Contact", {keyPath: ["userID", "contactID"]});
+        }
+        db.createObjectStore("Cipher", {keyPath: ["userID", "contactID"]});
     };
-    return request(opening);
+    return new Promise((resolve, reject) => {
+        opening.onblocked = () => reject(new Error("Close your other Live Messenger tabs, then reload this one."));
+        request(opening).then(db => {
+            //Lets a newer version of this page upgrade the database later
+            db.onversionchange = () => db.close();
+            resolve(db);
+        }, reject);
+    });
 }
+
+//What a chat uses until its user chooses otherwise
+const DEFAULT_CHOICE = {cipher: "AES", passwords: []};
 
 export class BrowserKeyStore {
     constructor(userID) {
@@ -45,13 +58,26 @@ export class BrowserKeyStore {
     async saveContactKey(contactID, publicKey) {
         return request((await this.store("Contact", "readwrite")).put({userID: this.userID, contactID, publicKey}));
     }
+
+    //The passwords are keys that cannot be read back. The newest is first, the rest open older messages
+    async getChoice(contactID) {
+        return (await request((await this.store("Cipher")).get([this.userID, contactID]))) ?? DEFAULT_CHOICE;
+    }
+
+    async saveChoice(contactID, {cipher, passwords}) {
+        return request((await this.store("Cipher", "readwrite"))
+            .put({userID: this.userID, contactID, cipher, passwords}));
+    }
 }
 
 //The demo keeps its keys in memory, so closing the page destroys them
 export class MemoryKeyStore {
     contacts = new Map();
+    choices = new Map();
     async getKeys() { return this.keys; }
     async saveKeys(keys) { this.keys = keys; }
     async getContactKey(contactID) { return this.contacts.get(contactID); }
     async saveContactKey(contactID, publicKey) { this.contacts.set(contactID, publicKey); }
+    async getChoice(contactID) { return this.choices.get(contactID) ?? DEFAULT_CHOICE; }
+    async saveChoice(contactID, choice) { this.choices.set(contactID, choice); }
 }
