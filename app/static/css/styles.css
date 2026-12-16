@@ -219,10 +219,30 @@ dialog .flash { margin: 0; }
 #server .bar { background: #b9d6da; }
 #server .scroll { padding: 16px 20px; }
 #server .empty { margin: 16px 0 0; text-align: left; }
-#stored li { padding: 13px 0; border-bottom: 1px solid var(--line); }
-#stored p { display: flex; justify-content: space-between; font-weight: 600; }
-#stored p span { font-size: 14px; font-weight: 500; color: var(--dim); }
+.guide { flex-basis: 100%; padding-top: 4px; }
+#guide-step { margin-right: 12px; }
+.guide button { margin-right: 12px; font-size: 15px; font-weight: 500; }
+#stored li { border-bottom: 1px solid var(--line); }
+#stored summary { padding: 13px 0; cursor: pointer; list-style: none; }
+#stored summary::-webkit-details-marker { display: none; }
+.stored-title { display: flex; align-items: baseline; gap: 8px; font-weight: 600; }
+.stored-title::before { content: ""; flex: none; width: 7px; height: 7px; border: solid var(--teal); border-width: 0 2px 2px 0; transform: translateY(-2px) rotate(-45deg); }
+details[open] .stored-title::before { transform: translateY(-3px) rotate(45deg); }
+.stored-title span { margin-left: auto; font-size: 14px; font-weight: 500; color: var(--dim); }
 #stored code { display: block; max-height: 7.5em; margin-top: 4px; overflow: hidden; font: 13px/1.5 var(--mono); color: var(--dim); overflow-wrap: anywhere; }
+#stored mark { background: #f3c9a5; color: var(--ink); }
+.parts { padding-bottom: 18px; font-size: 15px; }
+.parts dt, .parts h3 { margin-top: 10px; font-size: 15px; font-weight: 600; }
+.parts dt:first-child { margin-top: 0; }
+.parts dd { margin: 0; color: var(--dim); }
+.parts h3 { margin-top: 16px; }
+.parts h3 + p { margin-top: 2px; }
+.result { scroll-margin-bottom: 16px; }
+.parts button:not(.link) { margin: 10px 0; }
+.look { display: none; }
+@media (min-width: 761px) and (max-width: 1100px) {
+    #demo .cipher-bar { flex-direction: column; align-items: flex-start; gap: 6px; }
+}
 .switch { display: none; }
 
 .crossing { position: fixed; top: 0; bottom: 0; z-index: 1; overflow: hidden; pointer-events: none; }
@@ -250,6 +270,8 @@ dialog .flash { margin: 0; }
     .title { padding: 14px 16px 12px; }
     .title p { font-size: 15px; }
     #demo-message { margin-left: 0; }
+    .title:has(.guide:not([hidden])) .intro { display: none; }
+    .look { display: inline; }
     .switch { display: grid; grid-template-columns: repeat(3, 1fr); background: var(--blue); }
     .switch button { height: 48px; padding: 0; border-radius: 0; background: none; color: var(--deep); }
     .switch button[aria-pressed=true] { background: var(--chat); }

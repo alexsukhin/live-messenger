@@ -1,3 +1,4 @@
+import base64
 import sqlite3
 from pathlib import Path
 
@@ -71,6 +72,44 @@ def test_expired_demos_are_deleted(app, people, chat, pair):
     assert len(list(Path(app.config["UPLOAD_DIR"]).iterdir())) == 1
     assert alice.get("/get-chat-users").status_code == 401
     assert "error" in socket.emit("message", packet(sessionID), callback=True)
+
+
+def tamper(person, messageID, content):
+    return person.post("/demo/tamper", json={"messageID": messageID, "content": base64.b64encode(content).decode()})
+
+
+def test_a_visitor_can_change_their_own_stored_message(pair):
+    alice, bob = pair
+    messageID = send(alice, bob)["messageID"]
+    assert tamper(alice, messageID, b"x" * 48).status_code == 200
+    [message] = bob.get(f"/get-chat-messages/{alice.id}").json
+    assert base64.b64decode(message["content"]) == b"x" * 48
+    assert [m["content"] for m in alice.get("/demo/server-view").json["messages"]] == [message["content"]]
+
+
+def test_tampering_stays_inside_the_visitors_own_demo(app, people, chat, pair):
+    alice, bob = pair
+    carol, dave = startDemo(app)
+    theirs = send(carol, dave)["messageID"]
+    database = sqlite3.connect(app.config["DATABASE"])
+    before = database.execute("SELECT * FROM messages").fetchall()
+    assert tamper(alice, chat["text"], b"x" * 48).status_code == 404  # a real chat
+    assert tamper(alice, theirs, b"x" * 48).status_code == 404  # someone else's demo
+    assert tamper(people[0], chat["text"], b"x" * 48).status_code == 401  # a real user, on their own message
+    people[0].demoToken = "forged"
+    assert tamper(people[0], chat["text"], b"x" * 48).status_code == 401
+    assert database.execute("SELECT * FROM messages").fetchall() == before
+
+
+def test_tampering_cannot_store_anything_bigger_or_other(pair):
+    alice, bob = pair
+    text, file = send(alice, bob)["messageID"], send(alice, bob, dataFormat="file")["messageID"]
+    assert tamper(alice, text, b"x" * 49).status_code == 404
+    assert tamper(alice, file, b"x" * 48).status_code == 404
+    assert tamper(alice, True, b"x" * 48).status_code == 404
+    for content in (None, 5, "not base64!", ["a"]):
+        assert alice.post("/demo/tamper", json={"messageID": text, "content": content}).status_code == 400
+    assert alice.post("/demo/tamper", json=[]).status_code == 400
 
 
 def test_demo_limits(app, pair):

@@ -1,4 +1,5 @@
 """The public demo: two throwaway users on one page, and a view of what the server stored."""
+import base64
 import secrets
 import time
 from pathlib import Path
@@ -76,6 +77,25 @@ def serverView():
             "messageID": row["MessageID"], "sender": names[row["SenderID"]], "recipient": names[row["RecipientID"]],
             "timestamp": row["Timestamp"], "dataFormat": row["DataFormat"], "size": row["Size"],
             "cipher": row["Cipher"],
-            "content": content[:600],
+            "IV": row["IV"], "salt": row["Salt"], "content": content,
         })
     return jsonify(messages=messages)
+
+
+@demo.post("/demo/tamper")
+@limiter.limit("60 per minute")
+def tamper():
+    """Lets a visitor play a dishonest server, inside their own demo chat only."""
+    user = userFromToken(request.headers.get("X-Demo-Token", ""))
+    if user is None:
+        return jsonify(error="This demo has expired."), 401
+    data = request.get_json(silent=True)
+    data = data if isinstance(data, dict) else {}
+    messageID, content = data.get("messageID"), data.get("content")
+    try:
+        size = len(base64.b64decode(content, validate=True))
+    except (TypeError, ValueError):
+        return jsonify(error="That is not valid scrambled text."), 400
+    if type(messageID) is not int or not queries.changeDemoMessage(user.demoID, messageID, content, size):
+        return jsonify(error="There is no such message in this demo."), 404
+    return jsonify(ok=True)

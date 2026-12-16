@@ -448,8 +448,10 @@ export class ChatView {
         try {
             const content = await this.client.decrypt(message);
             if (live) await this.beforeShowing?.(message, content);
+            this.opened?.(message, content);
             this.fill(node, content);
         } catch (error) {
+            this.opened?.(message, null, error);
             if (live) await this.beforeShowing?.(message, null);
             const reason = unreadableReason(error);
             if (this.addToUnreadable(message, reason)) return;

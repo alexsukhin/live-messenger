@@ -27,7 +27,9 @@ python -m venv .venv
 ```
 
 Open http://localhost:5101. The database is created on the first run. `/demo` needs no account: it puts Alice and Bob
-side by side with the rows the server stores between them, and deletes itself after 30 minutes.
+side by side with the rows the server stores between them, and deletes itself after 30 minutes. Open a stored message to
+see its parts, or change it and pass it on: Bob's browser refuses a changed AES message and opens a changed XOR one
+without noticing. This really changes the stored row, and only works on messages in the visitor's own demo.
 
 Settings are optional and listed in `.env.example`. To run the tests:
 
@@ -46,7 +48,7 @@ The second command tests the ciphers and needs [Bun](https://bun.sh).
 | Pages and accounts | `app/routes.py`, `app/users.py` |
 | JSON routes | `app/views.py` |
 | Live messages (Socket.IO) | `app/socket.py` |
-| Demo | `app/demo.py` |
+| Demo | `app/demo.py`, `app/static/js/demo.js`, `app/static/js/attack.js` |
 | Database (SQLite) | `app/schema.sql`, `app/queries.py`, `app/db.py` |
 | AES encryption | `app/static/js/encryption.js` |
 | My XOR cipher | `app/static/js/xor.js` |

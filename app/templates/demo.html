@@ -5,8 +5,11 @@
 <div id="demo" data-showing="alice" data-password="canal bridge 7" data-max-file-bytes="{{ config.DEMO_MAX_FILE_BYTES }}">
     <header class="title">
         <h1>Live Messenger</h1>
-        <p>Write as Alice or Bob, switch ciphers, and see what the server keeps.</p>
+        <p class="intro">Write as Alice or Bob, switch ciphers, and see what the server keeps.</p>
         <p id="demo-message" role="status">Making two sets of keys.</p>
+        <p class="guide" id="guide" hidden><span id="guide-step" role="status"></span>
+            <button type="button" class="link" id="guide-skip">Skip step</button>
+            <button type="button" class="link" id="guide-hide">Hide steps</button></p>
     </header>
     <div class="switch">
         <button type="button" data-show="alice" aria-pressed="true">Alice</button>

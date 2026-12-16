@@ -7,6 +7,7 @@ globalThis.document = {querySelector: () => ({content: "csrf"})};
 
 const {xorManager, WrongPasswordError} = await import("../app/static/js/xor.js");
 const {ChangedMessageError, ChatClient} = await import("../app/static/js/chat.js");
+const {changeOneCharacter} = await import("../app/static/js/attack.js");
 const {MemoryKeyStore} = await import("../app/static/js/indexeddb.js");
 
 const encode = text => new TextEncoder().encode(text);
@@ -184,6 +185,25 @@ test("a changed AES message is refused", async () => {
     changed[8] ^= 8;
     await expect(ben.decrypt({...message, content: changed.toString("base64")})).rejects.toThrow(ChangedMessageError);
     expect(await ben.decrypt(message)).toEqual({text: "Pay Bob 100 pounds"});
+});
+
+test("the demo's attack gets past XOR and not past AES", async () => {
+    for (const client of [ann, ben]) await client.addPassword(client === ann ? 2 : 1, PASSWORD);
+    const text = "Are you still free on Friday, or is Saturday better?";
+    for (const cipher of ["AES", "XOR"]) {
+        await send(ann, 2, cipher, {text});
+        const message = received(ben, stored.messages.at(-1));
+        for (const position of [0, 1, 5]) {
+            const changed = changeOneCharacter(Buffer.from(message.content, "base64"), cipher, position);
+            const opening = ben.decrypt({...message, content: Buffer.from(changed).toString("base64")});
+            if (cipher === "AES") {
+                await expect(opening).rejects.toThrow(ChangedMessageError);
+            } else {
+                const opened = (await opening).text;
+                expect([...opened].flatMap((letter, i) => letter === text[i] ? [] : [i])).toEqual([position]);
+            }
+        }
+    }
 });
 
 test("the server cannot switch a browser to XOR", async () => {

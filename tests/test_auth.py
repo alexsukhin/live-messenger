@@ -87,7 +87,7 @@ def test_login_attempts_are_limited(tmp_path):
 
 @pytest.mark.parametrize("path", [
     "/signup", "/login", "/logout", "/add-user", "/profile", "/insert-connection/1",
-    "/update-RSA-public-key", "/insert-session/1", "/demo/start"])
+    "/update-RSA-public-key", "/insert-session/1", "/demo/start", "/demo/tamper"])
 def test_every_post_needs_a_csrf_token(people, path):
     assert people[0].client.post(path).status_code == 400
 

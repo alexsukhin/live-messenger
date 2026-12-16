@@ -213,6 +213,18 @@ def getDemoMessages(demoID):
         (demoID,)).fetchall()
 
 
+def changeDemoMessage(demoID, messageID, content, size):
+    """Overwrites a stored text with one of the same size. Only matches a message sent inside this demo."""
+    db = getDB()
+    cursor = db.execute(
+        """UPDATE messages SET EncryptedContent = ?
+        WHERE MessageID = ? AND Size = ? AND DataFormat = 'text' AND SessionID IN
+            (SELECT SessionID FROM sessions JOIN users ON UserID = SenderID WHERE DemoID = ?)""",
+        (content, messageID, size, demoID))
+    db.commit()
+    return cursor.rowcount == 1
+
+
 def getDemoUsage(demoID):
     """Returns (messages in this demo, bytes in this demo, bytes in all demos)."""
     return tuple(getDB().execute(
