@@ -3,5 +3,9 @@ __pycache__/
 .venv/
 venv/
 node_modules/
+# Settings and keys for one machine
 .env
+.env.*
+!.env.example
+.neon
 instance/
