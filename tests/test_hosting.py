@@ -78,6 +78,16 @@ def test_a_sleeping_database_is_explained(app, people, chat, monkeypatch):
     assert len(ben.get(f"/get-chat-messages/{ann.id}").json) == 3
 
 
+def test_postgres_opens_in_the_process_that_serves_the_app(app):
+    """Render loads the app and then copies the process. Threads are not copied, so none may be needed yet."""
+    if "postgres" not in app.extensions:
+        pytest.skip("SQLite has no pool")
+    postgres = app.extensions["postgres"]
+    assert postgres.pool is None
+    assert app.test_client().post("/login").status_code == 400 and postgres.pool is None  # no CSRF token
+    assert Person(app).signup("ann").status_code == 302 and postgres.pool is not None
+
+
 def test_the_visitors_address_can_come_from_its_own_header(hosted):
     hosted.config.update(WTF_CSRF_ENABLED=False, CLIENT_IP_HEADER="CF-Connecting-IP")
 

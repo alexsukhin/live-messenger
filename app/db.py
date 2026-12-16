@@ -1,5 +1,6 @@
 """Opens the database: SQLite by default, or Postgres. The SQL itself is the same for both."""
 import sqlite3
+import threading
 from pathlib import Path
 
 import psycopg
@@ -12,8 +13,8 @@ SCHEMA = (Path(__file__).parent / "schema.sql").read_text(encoding="utf-8")
 def getDB():
     """One connection per request (or per socket event)."""
     if "db" not in g:
-        pool = current_app.extensions.get("postgres")
-        g.db = PostgresConnection(pool) if pool else openSQLite(current_app.config["DATABASE"])
+        postgres = current_app.extensions.get("postgres")
+        g.db = PostgresConnection(postgres.getPool()) if postgres else openSQLite(current_app.config["DATABASE"])
     return g.db
 
 
@@ -26,7 +27,7 @@ def closeDB(_error=None):
 def initDB(app, postgresURL=None):
     app.teardown_appcontext(closeDB)
     if postgresURL:
-        app.extensions["postgres"] = openPostgres(postgresURL)
+        app.extensions["postgres"] = Postgres(postgresURL)
     else:
         path = Path(app.config["DATABASE"])
         db = openSQLite(path)
@@ -129,20 +130,36 @@ class PostgresConnection:
         self.pool.putconn(self.connection)
 
 
-def openPostgres(url):
-    """A small pool that never uses the database by itself, so that Neon can go to sleep.
+class Postgres:
+    """A small pool of connections that never uses the database by itself, so that Neon can go to sleep.
 
-    Neon drops any open connections when it does, so each one is tested before use and replaced if it is gone.
+    Neon drops any open connections when it does, so each one is tested before use. The pool's own threads replace
+    the ones that are gone. Some hosts, such as Render, load the app in one process and then serve it from a copy,
+    which threads are not part of. So the pool opens on first use, and createApp closes it once the app is ready.
     """
-    pool = ConnectionPool(
-        url, min_size=0, max_size=10, timeout=15, open=True, check=ConnectionPool.check_connection,
-        kwargs={"row_factory": rowFactory, "connect_timeout": 10, "prepare_threshold": None})
-    try:
-        with pool.connection(timeout=25) as connection:
-            connection.execute(SCHEMA.replace("INTEGER PRIMARY KEY AUTOINCREMENT",
-                                              "INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY")
-                               .replace("BLOB", "BYTEA"))
-    except PoolTimeout:
-        pool.close()
-        raise RuntimeError("Could not reach the Postgres database. Check DATABASE_URL.") from None
-    return pool
+
+    def __init__(self, url):
+        self.url, self.pool, self.lock = url, None, threading.Lock()
+        try:
+            with self.getPool().connection(timeout=25) as connection:
+                connection.execute(SCHEMA.replace("INTEGER PRIMARY KEY AUTOINCREMENT",
+                                                  "INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY")
+                                   .replace("BLOB", "BYTEA"))
+        except PoolTimeout:
+            self.close()
+            raise RuntimeError("Could not reach the Postgres database. Check DATABASE_URL.") from None
+
+    def getPool(self):
+        with self.lock:
+            if self.pool is None:
+                self.pool = ConnectionPool(
+                    self.url, min_size=0, max_size=10, timeout=15, open=True, check=ConnectionPool.check_connection,
+                    kwargs={"row_factory": rowFactory, "connect_timeout": 10, "prepare_threshold": None})
+            return self.pool
+
+    def close(self):
+        """Closes every connection and thread. The next use opens them again."""
+        with self.lock:
+            pool, self.pool = self.pool, None
+        if pool is not None:
+            pool.close()

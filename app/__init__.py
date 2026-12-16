@@ -114,6 +114,8 @@ def createApp(**overrides):
     initDB(app, postgresURL)
     with app.app_context():
         deleteExpired()
+    if postgresURL:
+        app.extensions["postgres"].close()  # Opens again in whichever process serves the app
     csrf.init_app(app)
     limiter.init_app(app)
     loginManager.init_app(app)
