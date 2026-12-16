@@ -1,0 +1,29 @@
+# One free web service on Render, with its data in Postgres on Neon. See "Render and Neon" in the README.
+services:
+  - type: web
+    name: live-messenger
+    runtime: python
+    plan: free
+    region: frankfurt # Choose the one nearest to the Neon database
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn main:app
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.10
+      - key: USE_POSTGRES
+        value: "1"
+      - key: DATABASE_URL
+        sync: false # Render asks for this, so it is never in the repo
+      - key: SECRET_KEY
+        generateValue: true
+      - key: HOST
+        value: 0.0.0.0
+      - key: SECURE_COOKIES
+        value: "1"
+      - key: TRUST_PROXY
+        value: "1"
+      - key: CLIENT_IP_HEADER
+        value: CF-Connecting-IP
+      - key: THREADS
+        value: "100"

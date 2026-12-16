@@ -1,14 +1,15 @@
 """Live messages. The server checks who may post where, and passes on ciphertext it cannot read."""
 import re
-import uuid
-from pathlib import Path
+import threading
 
+import psycopg
 from flask import current_app, request, session
 from flask_login import current_user
-from flask_socketio import SocketIO, join_room, leave_room
+from flask_socketio import ConnectionRefusedError, SocketIO, join_room, leave_room
 
 from . import queries
 from .demo import userFromToken
+from .limits import storageError
 from .views import isBase64
 
 MAX_TEXT_BYTES = 16 * 1024
@@ -34,6 +35,8 @@ def chatRoom(userID, otherID):
 
 
 class ChatSocketIO(SocketIO):
+    # Held while checking the limits and storing, so that two messages cannot both take the last of the space
+    storing = threading.Lock()
 
     def room_exists(self, room):
         return room in self.server.manager.rooms.get("/", {})
@@ -47,18 +50,13 @@ class ChatSocketIO(SocketIO):
         for sid, _ in list(self.server.manager.get_participants("/", userRoom(userID))):
             self.server.disconnect(sid)
 
-    def storageError(self, user, size):
-        """Why this user cannot store another message of this size, or None."""
-        config = current_app.config
-        if not user.demoID:
-            full = queries.getStoredBytes(user.id) + size > config["USER_MAX_BYTES"]
-            return "Your storage is full." if full else None
-        messages, demoBytes, allBytes = queries.getDemoUsage(user.demoID)
-        if messages >= config["DEMO_MAX_MESSAGES"] or demoBytes + size > config["DEMO_MAX_BYTES"]:
-            return "This demo has reached its limit."
-        if allBytes + size > config["DEMO_MAX_TOTAL_BYTES"]:
-            return "The demo is busy. Try again in a few minutes."
-        return None
+    def handle_error(self, error):
+        """Runs when an event fails. If the database was asleep or unreachable, the browser is told to try again."""
+        asleep = isinstance(error, psycopg.OperationalError) and not isinstance(error, psycopg.errors.DiskFull)
+        current_app.logger.error("Socket event failed", exc_info=error)
+        if request.event["message"] == "connect":
+            raise ConnectionRefusedError("retry" if asleep else "failed")
+        return {"error": "The server is not ready.", "retry": True} if asleep else {"error": "Something went wrong."}
 
     def handle_connect(self, auth=None):
         token = auth.get("demoToken") if isinstance(auth, dict) else None
@@ -73,7 +71,7 @@ class ChatSocketIO(SocketIO):
 
     def handle_open_chat(self, otherID):
         user = self.chatUser()
-        if user is None or not isinstance(otherID, int) or not queries.connectionExists(user.id, otherID):
+        if user is None or type(otherID) is not int or not queries.connectionExists(user.id, otherID):
             return {"error": "You are not connected to this user."}
         if session.get("openRoom"):
             leave_room(session["openRoom"])
@@ -86,7 +84,7 @@ class ChatSocketIO(SocketIO):
     def handle_choose_cipher(self, otherID, cipher):
         """Tells the other person what this one now sends with. It changes nothing about how they send."""
         user = self.chatUser()
-        if user is None or not isinstance(otherID, int) or not queries.connectionExists(user.id, otherID):
+        if user is None or type(otherID) is not int or not queries.connectionExists(user.id, otherID):
             return {"error": "You are not connected to this user."}
         if cipher not in ("AES", "XOR"):
             return {"error": "That is not a cipher."}
@@ -106,7 +104,7 @@ class ChatSocketIO(SocketIO):
         if not isinstance(data, dict) or set(data) != MESSAGE_FIELDS:
             return {"error": "That message was not valid."}
 
-        chat = queries.getSession(data["sessionID"]) if isinstance(data["sessionID"], int) else None
+        chat = queries.getSession(data["sessionID"]) if type(data["sessionID"]) is int else None
         # Only the person who made a session may post to it
         if chat is None or chat["SenderID"] != user.id or \
                 not queries.connectionExists(user.id, chat["RecipientID"]):
@@ -118,9 +116,8 @@ class ChatSocketIO(SocketIO):
             return {"error": "That message was not valid."}
 
         config = current_app.config
-        text = fileName = None
         if data["dataFormat"] == "text" and isBase64(content, 17, MAX_TEXT_BYTES):
-            size, text = len(content) * 3 // 4 - content.count("="), content
+            size = len(content) * 3 // 4 - content.count("=")
         elif data["dataFormat"] == "file" and isinstance(content, bytes):
             limit = config["DEMO_MAX_FILE_BYTES"] if user.demoID else config["MAX_FILE_BYTES"]
             if not 17 <= len(content) <= limit:
@@ -132,18 +129,13 @@ class ChatSocketIO(SocketIO):
         if not validCipher(cipher, IV, salt, size):
             return {"error": "That message was not valid."}
 
-        error = self.storageError(user, size)
-        if error:
-            return {"error": error}
-        if text is None:
-            # The real name and type are inside the encrypted content, so they never reach the server
-            fileName = uuid.uuid4().hex
-            (Path(config["UPLOAD_DIR"]) / fileName).write_bytes(content)
-
-        messageID, new = queries.insertMessage(
-            chat, clientID, data["dataFormat"], text, fileName, size, cipher, IV, salt)
-        if not new and fileName:
-            (Path(config["UPLOAD_DIR"]) / fileName).unlink(missing_ok=True)
+        # A file's real name and type are inside its encrypted content, so they never reach the server
+        with self.storing:
+            error = storageError(user, size)
+            if error:
+                return {"error": error}
+            messageID, new = queries.insertMessage(
+                chat, clientID, data["dataFormat"], content, size, cipher, IV, salt)
 
         row = queries.getMessage(messageID)
         if new:
@@ -158,6 +150,7 @@ class ChatSocketIO(SocketIO):
 
 socketio = ChatSocketIO()
 
+socketio.on_error_default(socketio.handle_error)
 socketio.on_event("connect", socketio.handle_connect)
 socketio.on_event("open-chat", socketio.handle_open_chat)
 socketio.on_event("close-chat", socketio.handle_close_chat)

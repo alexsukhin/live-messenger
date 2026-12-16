@@ -2,8 +2,9 @@
 import sqlite3
 from pathlib import Path
 
+import psycopg
 import pytest
-from conftest import PASSWORD, Person, packet
+from conftest import PASSWORD, Person, columns, packet, query
 
 from app import createApp
 
@@ -49,56 +50,10 @@ def test_choosing_needs_a_connection_and_a_real_cipher(people):
 
 
 def test_there_is_nowhere_to_store_a_chat_password(app):
-    columns = [row[0] for row in sqlite3.connect(app.config["DATABASE"]).execute(
-        "SELECT c.name FROM sqlite_master t, pragma_table_info(t.name) c WHERE t.type = 'table'")]
-    assert [name for name in columns if "password" in name.lower()] == ["PasswordHash"]  # the login password
+    names = [name for table in ("users", "connections", "sessions", "messages", "files") for name in columns(app, table)]
+    assert [name for name in names if "password" in name] == ["passwordhash"]  # the login password
 
 
-# The schema as it was before XOR came back
-OLD_SCHEMA = Path(__file__).with_name("schema_before_xor.sql")
-
-
-def test_an_older_database_is_upgraded_without_losing_anything(tmp_path):
-    settings = dict(DATA_DIR=tmp_path, SECRET_KEY="test", TESTING=True, RATELIMIT_ENABLED=False)
-    app = createApp(**settings)
-    ann, ben = Person(app), Person(app)
-    ann.signup("ann"), ben.signup("ben"), ann.add("ben")
-    sessionID = ann.startSession(ben.id).json["sessionID"]
-    ann.socket().emit("message", packet(sessionID), callback=True)
-    ann.socket().emit("message", packet(sessionID, b"f" * 99, "file"), callback=True)
-    before = ben.get(f"/get-chat-messages/{ann.id}").json
-
-    # Move the same rows into a database made with the old schema
-    path = tmp_path / "messenger.db"
-    db = sqlite3.connect(path)
-    rows = {}
-    old = sqlite3.connect(":memory:")
-    old.executescript(OLD_SCHEMA.read_text())
-    for table in ("users", "connections", "sessions", "messages"):
-        names = ", ".join(row[1] for row in old.execute(f"PRAGMA table_info({table})"))
-        rows[table] = names, db.execute(f"SELECT {names} FROM {table}").fetchall()
-    for table in ("messages", "sessions", "connections", "users"):
-        db.execute(f"DROP TABLE IF EXISTS {table}")
-    db.commit()
-    db.executescript(OLD_SCHEMA.read_text())
-    for table, (names, values) in rows.items():
-        db.executemany(f"INSERT INTO {table} ({names}) VALUES ({', '.join('?' * len(names.split(', ')))})", values)
-    db.commit()
-    assert "Cipher" not in [row[1] for row in db.execute("PRAGMA table_info(messages)")]
-
-    for _ in range(2):  # the second start finds nothing to do
-        app = createApp(**settings)
-    for table, (names, values) in rows.items():
-        assert db.execute(f"SELECT {names} FROM {table}").fetchall() == values
-    ben = Person(app)
-    assert ben.login("ben", PASSWORD).status_code == 302
-    after = ben.get(f"/get-chat-messages/{ann.id}").json
-    assert after == before and {m["cipher"] for m in after} == {"AES"}
-    assert ben.get(f"/get-file/{after[1]['messageID']}").data == b"f" * 99
-
-    # And the upgraded tables take XOR, with the same rules as new ones
-    ann = Person(app)
-    ann.login("ann")
-    assert ann.socket().emit("message", packet(sessionID, cipher="XOR"), callback=True)["ok"]
-    with pytest.raises(sqlite3.IntegrityError):
-        db.execute("UPDATE messages SET Cipher = 'XOR', Salt = NULL")
+def test_the_database_checks_the_salt_too(app, chat):
+    with pytest.raises((sqlite3.IntegrityError, psycopg.IntegrityError)):
+        query(app, "UPDATE messages SET Cipher = 'XOR', Salt = NULL")

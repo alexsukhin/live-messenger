@@ -1,4 +1,5 @@
-import {api, arrayBuffertoBase64, Base64toArrayBuffer, element, formatDay, formatTime} from "./functions.js";
+import {api, arrayBuffertoBase64, Base64toArrayBuffer, ConnectionError, connectionNotice, element, formatDay, formatTime, wait}
+    from "./functions.js";
 import {encryptionManager} from "./encryption.js";
 import {WrongPasswordError, xorManager} from "./xor.js";
 
@@ -55,8 +56,11 @@ export class ChatClient extends EventTarget {
             //after a moment for another tab to receive the new login cookie
             if (reason === "io server disconnect") setTimeout(() => this.socket.connect(), 1000);
         });
-        this.socket.on("connect_error", () => {
-            if (!this.socket.active) this.announce("refused");
+        this.socket.on("connect_error", error => {
+            this.announce("connection", false);
+            if (this.socket.active) return;  //It is already trying again
+            if (error.message === "retry") setTimeout(() => this.socket.connect(), 3000);
+            else this.announce("refused");
         });
     }
 
@@ -65,14 +69,19 @@ export class ChatClient extends EventTarget {
     }
 
     async publishKey() {
-        await this.api("/update-RSA-public-key", {method: "POST", body: {publicKey: this.keys.publicKey}});
+        await this.api("/update-RSA-public-key", {
+            method: "POST", repeat: true, body: {publicKey: this.keys.publicKey}});
         this.replaced = false;
         this.sessions.clear();
     }
 
     //Returns what the contact says they send with. It is only for showing
     async openChat(contactID) {
-        const reply = await this.socket.emitWithAck("open-chat", contactID);
+        let reply = await this.socket.emitWithAck("open-chat", contactID);
+        while (reply.retry) {
+            await wait(3000);
+            reply = await this.socket.emitWithAck("open-chat", contactID);
+        }
         const {cipher} = await this.keyStore.getChoice(contactID);
         //This browser decides, so if the server has something else it is put right
         if (reply.ok && reply.cipher !== cipher) this.socket.emit("choose-cipher", contactID, cipher);
@@ -122,6 +131,7 @@ export class ChatClient extends EventTarget {
 
     //The outgoing message keeps its clientID, so trying again can never store it twice
     async send(contactID, outgoing) {
+        if (!this.socket.connected) throw new ConnectionError("No connection.");
         if (!outgoing.packet) {
             const {sessionID, AESKey} = await this.getSession(contactID);
             const {cipher} = outgoing;
@@ -139,10 +149,19 @@ export class ChatClient extends EventTarget {
                 content: outgoing.file ? content : arrayBuffertoBase64(content),
             };
         }
-        const reply = await this.socket.timeout(10000).emitWithAck("message", outgoing.packet)
-            .catch(() => { throw new Error("No connection."); });
+        //Long enough for a large file on a slow connection
+        const patience = 10000 + (outgoing.file ? outgoing.file.data.byteLength / 25 : 0);
+        const reply = await this.socket.timeout(patience).emitWithAck("message", outgoing.packet)
+            .catch(() => { throw new ConnectionError("No connection."); });
+        if (reply.retry) throw new ConnectionError(reply.error);
         if (reply.error) throw new Error(reply.error);
         return reply;
+    }
+
+    //Waits until it is worth sending again
+    async reconnected() {
+        if (this.socket.connected) return wait(5000);
+        return new Promise(resolve => { this.socket.once("connect", resolve); });
     }
 
     async getContent(message) {
@@ -274,6 +293,7 @@ export class ChatView {
             }
         });
         client.addEventListener("connection", ({detail: online}) => {
+            this.find("offline").textContent = connectionNotice();
             this.find("offline").hidden = online;
             //Anything sent while the connection was down is picked up here
             if (online && this.wasOffline && this.contact) this.open(this.contact);
@@ -294,7 +314,6 @@ export class ChatView {
 
     open(contact) {
         if (this.contact?.userID !== contact.userID) {
-            this.unsent.clear();
             this.choice = null;
             this.contactCipher = "AES";
         }
@@ -327,7 +346,10 @@ export class ChatView {
             if (this.contact !== contact) return;
         }
         this.find("empty").hidden = messages.length > 0;
-        for (const outgoing of this.unsent.values()) this.add(this.client.userID, outgoing.timestamp, outgoing.node, outgoing.cipher);
+        for (const outgoing of this.unsent.values()) {
+            if (outgoing.contactID !== contact.userID) continue;
+            this.add(this.client.userID, outgoing.timestamp, outgoing.node, outgoing.cipher);
+        }
     }
 
     //The note at the top of every chat, and a warning if the contact's key is not the one seen before
@@ -527,35 +549,54 @@ export class ChatView {
         area.scrollTop = area.scrollHeight;
     }
 
-    async deliver(outgoing) {
-        if (!outgoing.node) {
-            outgoing.node = element("div", "message arriving");
-            outgoing.contactID = this.contact.userID;
-            outgoing.cipher = this.choice.cipher;
-            outgoing.timestamp = Date.now() / 1000;
-            this.fill(outgoing.node, outgoing);
-            outgoing.status = element("p", "status");
-            outgoing.node.append(outgoing.status);
-            this.unsent.set(outgoing.clientID, outgoing);
-            this.add(this.client.userID, outgoing.timestamp, outgoing.node, outgoing.cipher);
-        }
-        outgoing.status.textContent = "Sending";
-        outgoing.status.classList.remove("failed");
+    deliver(outgoing) {
+        outgoing.node = element("div", "message arriving");
+        outgoing.contactID = this.contact.userID;
+        outgoing.cipher = this.choice.cipher;
+        outgoing.timestamp = Date.now() / 1000;
+        this.fill(outgoing.node, outgoing);
+        outgoing.status = element("p", "status", this.client.socket.connected ? "Sending" : "Waiting to send");
+        outgoing.node.append(outgoing.status);
+        this.unsent.set(outgoing.clientID, outgoing);
+        this.add(this.client.userID, outgoing.timestamp, outgoing.node, outgoing.cipher);
+        return this.sendAll();
+    }
+
+    //One at a time, so that messages arrive in the order they were written, even after a lost connection
+    async sendAll() {
+        if (this.sending) return;
+        this.sending = true;
+        for (let next; next = [...this.unsent.values()].find(outgoing => !outgoing.failed);) await this.attempt(next);
+        this.sending = false;
+    }
+
+    async attempt(outgoing) {
+        const {status} = outgoing;
+        status.textContent = "Sending";
+        status.classList.remove("failed");
         try {
             const {messageID} = await this.client.send(outgoing.contactID, outgoing);
             this.shown.add(messageID);
             this.unsent.delete(outgoing.clientID);
             //Only the latest message says so, to keep the page quiet
-            this.thread.querySelectorAll(".status.sent").forEach(status => status.remove());
-            outgoing.status.textContent = "Sent";
-            outgoing.status.classList.add("sent");
+            this.thread.querySelectorAll(".status.sent").forEach(old => old.remove());
+            status.textContent = "Sent";
+            status.classList.add("sent");
             this.client.announce("sent");
         } catch (error) {
-            outgoing.status.classList.add("failed");
-            outgoing.status.textContent = `Not sent. ${error.message} `;
+            if (error instanceof ConnectionError) {
+                for (const {failed, status} of this.unsent.values()) if (!failed) status.textContent = "Waiting to send";
+                return this.client.reconnected();
+            }
+            outgoing.failed = true;
+            status.classList.add("failed");
+            status.textContent = `Not sent. ${error.message} `;
             const retry = element("button", "link", "Try again");
-            retry.onclick = () => this.deliver(outgoing);
-            outgoing.status.append(retry);
+            retry.onclick = () => {
+                outgoing.failed = false;
+                this.sendAll();
+            };
+            status.append(retry);
         }
         this.scrollDown();
     }

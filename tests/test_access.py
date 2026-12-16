@@ -1,9 +1,6 @@
 """Who can reach what. Ann and Ben are connected, Cat knows Ben only, Eve knows no one."""
-import sqlite3
-from pathlib import Path
-
 import pytest
-from conftest import PUBLIC_KEY, WRAPPED, Person, packet
+from conftest import PUBLIC_KEY, WRAPPED, Person, columns, packet, query
 
 READ_ROUTES = ["/get-chat-users", "/get-connections/{ann}", "/get-RSA-public-key/{ann}",
                "/get-chat-messages/{ann}", "/get-file/{file}"]
@@ -45,8 +42,7 @@ def test_private_keys_are_refused(app, people):
     ann = people[0]
     assert ann.post("/update-RSA-public-key", json={"publicKey": {**PUBLIC_KEY, "d": "secret"}}).status_code == 400
     assert ann.post("/update-RSA-public-key", json={"publicKey": PUBLIC_KEY}).status_code == 200
-    columns = [row[1] for row in sqlite3.connect(app.config["DATABASE"]).execute("PRAGMA table_info(users)")]
-    assert not [name for name in columns if "private" in name.lower()]
+    assert not [name for name in columns(app, "users") if "private" in name]
 
 
 def test_session_keys_must_be_the_right_size(people):
@@ -81,7 +77,7 @@ def test_messages_reach_only_the_recipient(people):
 
 @pytest.mark.parametrize("change", [
     {"IV": "c2hvcnQ="}, {"clientID": "../../etc/passwd"}, {"dataFormat": "html"}, {"content": "not base64!"},
-    {"content": "A" * 40000}, {"sessionID": "1"}, {"sessionID": 999}])
+    {"content": "A" * 40000}, {"sessionID": "1"}, {"sessionID": True}, {"sessionID": 999}])
 def test_bad_messages_are_refused(people, chat, change):
     reply = people[0].socket().emit("message", {**packet(chat["sessionID"]), **change}, callback=True)
     assert "error" in reply
@@ -94,19 +90,37 @@ def test_oversized_files_are_refused(app, people, chat):
 
 
 def test_storage_per_person_is_limited(app, people, chat):
-    app.config["USER_MAX_BYTES"] = 200  # Ann has already stored 48 + 99 bytes
+    # Ann has stored a session, 48 bytes of text and a 99 byte file
+    app.config["USER_MAX_BYTES"] = 1024 + (512 + 48) + (512 + 99) + 60
     socket = people[0].socket()
     assert "full" in socket.emit("message", packet(chat["sessionID"], b"f" * 70, "file"), callback=True)["error"]
     assert socket.emit("message", packet(chat["sessionID"], b"f" * 50, "file"), callback=True)["ok"]
-    assert len(list(Path(app.config["UPLOAD_DIR"]).iterdir())) == 2
+    assert query(app, "SELECT COUNT(*) FROM files") == [(2,)]
+    assert "full" in people[0].startSession(people[1].id).json["error"]
 
 
-def test_files_get_random_names_outside_the_web_root(app, people, chat):
-    uploads = Path(app.config["UPLOAD_DIR"])
-    [stored] = uploads.iterdir()
-    assert len(stored.name) == 32 and Path(app.static_folder) not in uploads.parents
+def test_storage_for_everyone_is_limited(app, people, chat):
+    app.config["MAX_TOTAL_BYTES"] = 3000
+    ben = people[1]
+    sessionID = ben.startSession(people[0].id).json["sessionID"]
+    reply = ben.socket().emit("message", packet(sessionID), callback=True)
+    assert reply == {"error": "This server's storage is full, so it can't take new messages."}
+
+
+def test_files_come_back_as_downloads(app, people, chat):
     reply = people[1].get(f"/get-file/{chat['file']}")
     assert reply.data == b"f" * 99 and reply.mimetype == "application/octet-stream"
+    assert reply.headers["Content-Disposition"] == "attachment"
+    assert people[1].get(f"/get-file/{chat['text']}").status_code == 404
+
+
+def test_usernames_ignore_capitals(app, people):
+    again = Person(app)
+    assert "That username is taken" in again.post("/signup", data={
+        "username": "ANN", "password": "correct horse 9", "firstName": "A", "lastName": "B"}).text
+    assert again.login("Ann").status_code == 302
+    assert again.login("a\0nn").status_code == 302  # already logged in, and a null character breaks nothing
+    assert Person(app).login("n\0o-one").status_code == 200
 
 
 def test_sending_again_does_not_store_twice(app, people, chat):
@@ -115,7 +129,7 @@ def test_sending_again_does_not_store_twice(app, people, chat):
     first = socket.emit("message", message, callback=True)
     assert socket.emit("message", message, callback=True)["messageID"] == first["messageID"]
     assert len(ben.get(f"/get-chat-messages/{ann.id}").json) == 3
-    assert len(list(Path(app.config["UPLOAD_DIR"]).iterdir())) == 2
+    assert query(app, "SELECT COUNT(*) FROM files") == [(2,)]
 
 
 def test_unread_count_resets_when_the_chat_is_opened(people, chat):

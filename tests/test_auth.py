@@ -1,13 +1,12 @@
-import sqlite3
 
 import pytest
-from conftest import PASSWORD, Person
+from conftest import PASSWORD, Person, query
 
 from app import createApp
 
 
 def test_password_is_stored_as_a_salted_hash(app, people):
-    rows = sqlite3.connect(app.config["DATABASE"]).execute("SELECT PasswordHash FROM users").fetchall()
+    rows = query(app, "SELECT PasswordHash FROM users")
     hashes = {row[0] for row in rows}
     assert len(hashes) == len(people)  # the same password, but a different salt each time
     assert all(value.startswith("scrypt:") and PASSWORD not in value for value in hashes)

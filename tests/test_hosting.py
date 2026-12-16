@@ -1,9 +1,10 @@
 """Settings that matter once the app is online."""
 import pytest
-from conftest import PASSWORD, Person
+from conftest import PASSWORD, Person, packet
 from flask import request
+from psycopg_pool import PoolTimeout
 
-from app import createApp
+from app import createApp, db
 
 PROXY = {"X-Forwarded-For": "203.0.113.7", "X-Forwarded-Proto": "https", "X-Forwarded-Host": "chat.example"}
 
@@ -26,6 +27,65 @@ def test_settings_come_from_the_environment(hosted, tmp_path):
     assert hosted.config["SECRET_KEY"] == "s" * 32
     assert (tmp_path / "data" / "messenger.db").exists()
     assert not (tmp_path / "data" / "secret_key").exists()
+
+
+def test_health_leaves_the_database_alone(app, monkeypatch):
+    def fail(*_args):
+        raise AssertionError("the database was used")
+
+    for path in ("/health", "/static/css/styles.css", "/demo", "/login"):
+        with monkeypatch.context() as patch:
+            patch.setattr(db, "openSQLite", fail)
+            patch.setattr(db, "PostgresConnection", fail)
+            assert app.test_client().get(path).status_code == 200
+
+
+def test_an_address_alone_does_not_choose_postgres(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "postgresql://nobody@localhost:1/nothing")
+    app = createApp(DATA_DIR=tmp_path)
+    assert "postgres" not in app.extensions and (tmp_path / "messenger.db").exists()
+
+
+@pytest.mark.parametrize("settings, problem", [
+    ({"USE_POSTGRES": "1", "SECRET_KEY": "s" * 32}, "DATABASE_URL must be set"),
+    ({"USE_POSTGRES": "1", "DATABASE_URL": "postgresql://nobody@localhost:1/nothing"}, "SECRET_KEY must be set"),
+    ({"RENDER": "true"}, "SQLite would lose everything")])
+def test_missing_settings_stop_the_start(monkeypatch, settings, problem):
+    for name, value in settings.items():
+        monkeypatch.setenv(name, value)
+    with pytest.raises(RuntimeError, match=problem):
+        createApp()
+
+
+def test_a_sleeping_database_is_explained(app, people, chat, monkeypatch):
+    ann, ben, *_ = people
+    socket, headers = ann.socket(), ann.headers
+
+    def asleep(*_args):
+        raise PoolTimeout("no answer")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "openSQLite", asleep)
+        patch.setattr(db, "PostgresConnection", asleep)
+        page = ann.client.get("/dashboard")
+        assert page.status_code == 503 and "waking up" in page.text and page.headers["Refresh"] == "5"
+        reply = ann.client.get("/get-chat-users", headers=headers)
+        assert reply.status_code == 503 and reply.json["retry"] is True
+        message = packet(chat["sessionID"])
+        assert socket.emit("message", message, callback=True)["retry"] is True
+        assert not ann.socket().is_connected()
+    assert socket.emit("message", message, callback=True)["ok"]
+    assert len(ben.get(f"/get-chat-messages/{ann.id}").json) == 3
+
+
+def test_the_visitors_address_can_come_from_its_own_header(hosted):
+    hosted.config.update(WTF_CSRF_ENABLED=False, CLIENT_IP_HEADER="CF-Connecting-IP")
+
+    def tryLogin(address):
+        return hosted.test_client().post("/login", headers={**PROXY, "CF-Connecting-IP": address}).status_code
+
+    assert [tryLogin("198.51.100.1") for _ in range(11)] == [200] * 10 + [429]
+    assert tryLogin("198.51.100.2") == 200
 
 
 def test_a_short_secret_is_refused(tmp_path, monkeypatch):

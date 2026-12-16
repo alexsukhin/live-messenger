@@ -1,15 +1,29 @@
+"""Tests run on SQLite. To run them on Postgres, set TEST_DATABASE_URL by hand.
+
+Nothing here reads .env or DATABASE_URL, so the tests can never reach the database the app really uses.
+"""
 import base64
+import os
 import re
 import sys
 import uuid
 from pathlib import Path
 
+import psycopg
 import pytest
+from psycopg import sql
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import app as appPackage  # noqa: E402
 from app import createApp  # noqa: E402
+from app.db import getDB  # noqa: E402
 from app.socket import socketio  # noqa: E402
+
+appPackage.load_dotenv = lambda: None
+for name in ("USE_POSTGRES", "DATABASE_URL", "SECRET_KEY", "DATA_DIR", "RENDER"):
+    os.environ.pop(name, None)
+TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 
 PASSWORD = "correct horse 9"
 PUBLIC_KEY = {"kty": "RSA", "n": "x" * 342, "e": "AQAB", "alg": "RSA-OAEP-256", "ext": True, "key_ops": ["encrypt"]}
@@ -72,9 +86,42 @@ def packet(sessionID, content=None, dataFormat="text", clientID=None, cipher="AE
             "content": content if dataFormat == "file" else b64(content)}
 
 
+def query(app, statement, values=()):
+    """Reads or changes the database directly. Returns any rows as tuples."""
+    with app.app_context():
+        cursor = getDB().execute(statement, values)
+        rows = [tuple(row) for row in cursor.fetchall()] if cursor.description else []
+        getDB().commit()
+        return rows
+
+
+def columns(app, table):
+    with app.app_context():
+        return [column[0].lower() for column in getDB().execute(f"SELECT * FROM {table}").description]
+
+
 @pytest.fixture
-def app(tmp_path):
-    return createApp(DATA_DIR=tmp_path, SECRET_KEY="test", TESTING=True, RATELIMIT_ENABLED=False, ALLOW_SIGNUP=True)
+def database():
+    """Settings for an empty database. On Postgres that is a new schema, which is removed afterwards."""
+    if not TEST_DATABASE_URL:
+        yield {}
+        return
+    name = f"test_{uuid.uuid4().hex}"
+    with psycopg.connect(TEST_DATABASE_URL, autocommit=True) as db:
+        db.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(name)))
+        separator = "&" if "?" in TEST_DATABASE_URL else "?"
+        yield {"POSTGRES_URL": f"{TEST_DATABASE_URL}{separator}options=-csearch_path%3D{name}"}
+        db.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(name)))
+
+
+@pytest.fixture
+def app(tmp_path, database):
+    app = createApp(DATA_DIR=tmp_path / "data", SECRET_KEY="test", TESTING=True, RATELIMIT_ENABLED=False,
+                    ALLOW_SIGNUP=True, **database)
+    yield app
+    if "postgres" in app.extensions:
+        app.extensions["postgres"].close()
+        assert not (tmp_path / "data").exists()  # nothing may depend on the disk
 
 
 @pytest.fixture

@@ -1,4 +1,4 @@
-"""All SQL lives here. Every query is parameterised."""
+"""All SQL lives here, and works in both SQLite and Postgres. Every query is parameterised."""
 import time
 
 from .db import getDB
@@ -11,16 +11,21 @@ def _update(sql, values):
     db.commit()
 
 
+def _insert(sql, values):
+    """Returns the new row's ID."""
+    db = getDB()
+    [row] = db.execute(sql, values).fetchall()
+    db.commit()
+    return row[0]
+
+
 # Users
 
 def insertUser(username, passwordHash, firstName, lastName, demoID=None, expiresAt=None):
-    db = getDB()
-    cursor = db.execute(
+    return _insert(
         """INSERT INTO users (Username, PasswordHash, FirstName, LastName, DemoID, ExpiresAt)
-        VALUES (?, ?, ?, ?, ?, ?)""",
+        VALUES (?, ?, ?, ?, ?, ?) RETURNING UserID""",
         (username, passwordHash, firstName, lastName, demoID, expiresAt))
-    db.commit()
-    return cursor.lastrowid
 
 
 def getUserByID(userID):
@@ -34,7 +39,7 @@ def getUserByID(userID):
 def getUser(username):
     """Looks up a real account. Demo users can never be found by name."""
     row = getDB().execute(
-        "SELECT * FROM users WHERE Username = ? AND DemoID IS NULL", (username,)).fetchone()
+        "SELECT * FROM users WHERE lower(Username) = ? AND DemoID IS NULL", (username.lower(),)).fetchone()
     return User(row) if row else None
 
 
@@ -65,10 +70,10 @@ def updateRSAPublicKey(userID, publicKey):
 
 def insertConnection(userID, otherID):
     """Adds both directions, so each person sees the other."""
-    db = getDB()
+    db, now = getDB(), int(time.time())
     db.executemany(
-        "INSERT OR IGNORE INTO connections (SenderID, RecipientID) VALUES (?, ?)",
-        [(userID, otherID), (otherID, userID)])
+        "INSERT INTO connections (SenderID, RecipientID, LastActivity) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+        [(userID, otherID, now), (otherID, userID, now)])
     db.commit()
 
 
@@ -128,12 +133,9 @@ def updateCipher(userID, otherID, cipher):
 # Sessions
 
 def insertSession(senderID, recipientID, senderKey, recipientKey):
-    db = getDB()
-    cursor = db.execute(
+    return _insert(
         """INSERT INTO sessions (SenderID, RecipientID, SenderEncryptedAESKey, RecipientEncryptedAESKey)
-        VALUES (?, ?, ?, ?)""", (senderID, recipientID, senderKey, recipientKey))
-    db.commit()
-    return cursor.lastrowid
+        VALUES (?, ?, ?, ?) RETURNING SessionID""", (senderID, recipientID, senderKey, recipientKey))
 
 
 def getSession(sessionID):
@@ -146,27 +148,34 @@ MESSAGE_SELECT = """SELECT m.*, s.SenderID, s.RecipientID, s.SenderEncryptedAESK
     FROM messages m JOIN sessions s ON s.SessionID = m.SessionID"""
 
 
-def insertMessage(chat, clientID, dataFormat, content, filePath, size, cipher, IV, salt):
+def insertMessage(chat, clientID, dataFormat, content, size, cipher, IV, salt):
     """Returns (message ID, whether it is new). A retry returns the first copy."""
-    db = getDB()
-    cursor = db.execute(
-        """INSERT INTO messages (SessionID, ClientID, DataFormat, EncryptedContent, FilePath, Size, Cipher, IV, Salt)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (SessionID, ClientID) DO NOTHING""",
-        (chat["SessionID"], clientID, dataFormat, content, filePath, size, cipher, IV, salt))
-    new = cursor.rowcount == 1
+    db, now = getDB(), int(time.time())
+    text, file = (None, content) if dataFormat == "file" else (content, None)
+    new = db.execute(
+        """INSERT INTO messages (SessionID, ClientID, DataFormat, EncryptedContent, Size, Cipher, IV, Salt, Timestamp)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (SessionID, ClientID) DO NOTHING RETURNING MessageID""",
+        (chat["SessionID"], clientID, dataFormat, text, size, cipher, IV, salt, now)).fetchall()
     if new:
+        if file is not None:
+            db.execute("INSERT INTO files (MessageID, Content) VALUES (?, ?)", (new[0]["MessageID"], file))
         db.execute(
             """UPDATE connections SET LastActivity = ?
             WHERE (SenderID = ? AND RecipientID = ?) OR (SenderID = ? AND RecipientID = ?)""",
-            (int(time.time()), chat["SenderID"], chat["RecipientID"], chat["RecipientID"], chat["SenderID"]))
+            (now, chat["SenderID"], chat["RecipientID"], chat["RecipientID"], chat["SenderID"]))
     db.commit()
     row = db.execute("SELECT MessageID FROM messages WHERE SessionID = ? AND ClientID = ?",
                      (chat["SessionID"], clientID)).fetchone()
-    return row["MessageID"], new
+    return row["MessageID"], bool(new)
 
 
 def getMessage(messageID):
     return getDB().execute(MESSAGE_SELECT + " WHERE m.MessageID = ?", (messageID,)).fetchone()
+
+
+def getFile(messageID):
+    row = getDB().execute("SELECT Content FROM files WHERE MessageID = ?", (messageID,)).fetchone()
+    return row["Content"] if row else None
 
 
 def getChatMessages(userID, otherID, limit=200):
@@ -189,18 +198,24 @@ def messageFor(userID, row):
     }
 
 
+# What each person has stored. Every message and session counts for a little more than its content, as it does on disk.
+STORED = """(SELECT SenderID, 0 AS Messages, 1024 AS Bytes FROM sessions
+    UNION ALL SELECT SenderID, 1, Size + 512 FROM messages JOIN sessions USING (SessionID)) AS stored
+    JOIN users ON UserID = SenderID"""
+
+
 def getStoredBytes(userID):
-    """How much one person has sent."""
-    return getDB().execute(
-        "SELECT COALESCE(SUM(Size), 0) FROM messages JOIN sessions USING (SessionID) WHERE SenderID = ?",
-        (userID,)).fetchone()[0]
+    """Returns (bytes from one person, bytes from all real accounts)."""
+    return tuple(getDB().execute(
+        f"""SELECT COALESCE(SUM(CASE WHEN UserID = ? THEN Bytes END), 0), COALESCE(SUM(Bytes), 0)
+        FROM {STORED} WHERE DemoID IS NULL""", (userID,)).fetchone())
 
 
 # Demo
 
 def countDemos():
     return getDB().execute(
-        "SELECT COUNT(DISTINCT DemoID) FROM users WHERE ExpiresAt > ?", (time.time(),)).fetchone()[0]
+        "SELECT COUNT(DISTINCT DemoID) FROM users WHERE ExpiresAt > ?", (int(time.time()),)).fetchone()[0]
 
 
 def getDemoUsers(demoID):
@@ -208,8 +223,11 @@ def getDemoUsers(demoID):
 
 
 def getDemoMessages(demoID):
+    """Every message in a demo, with only the start of each file."""
     return getDB().execute(
-        MESSAGE_SELECT + " JOIN users u ON u.UserID = s.SenderID WHERE u.DemoID = ? ORDER BY m.MessageID",
+        """SELECT m.*, s.SenderID, s.RecipientID, substr(f.Content, 1, 160) AS FileStart
+        FROM messages m JOIN sessions s ON s.SessionID = m.SessionID JOIN users u ON u.UserID = s.SenderID
+        LEFT JOIN files f ON f.MessageID = m.MessageID WHERE u.DemoID = ? ORDER BY m.MessageID""",
         (demoID,)).fetchall()
 
 
@@ -228,18 +246,16 @@ def changeDemoMessage(demoID, messageID, content, size):
 def getDemoUsage(demoID):
     """Returns (messages in this demo, bytes in this demo, bytes in all demos)."""
     return tuple(getDB().execute(
-        """SELECT COUNT(CASE WHEN DemoID = ? THEN 1 END), COALESCE(SUM(CASE WHEN DemoID = ? THEN Size END), 0),
-        COALESCE(SUM(Size), 0) FROM messages JOIN sessions USING (SessionID) JOIN users ON UserID = SenderID
-        WHERE DemoID IS NOT NULL""", (demoID, demoID)).fetchone())
+        f"""SELECT COALESCE(SUM(CASE WHEN DemoID = ? THEN Messages END), 0),
+        COALESCE(SUM(CASE WHEN DemoID = ? THEN Bytes END), 0), COALESCE(SUM(Bytes), 0)
+        FROM {STORED} WHERE DemoID IS NOT NULL""", (demoID, demoID)).fetchone())
 
 
 def deleteExpiredUsers():
-    """Deletes expired demo users and everything linked to them. Returns their file names."""
-    db, now = getDB(), time.time()
-    files = [r[0] for r in db.execute(
-        """SELECT m.FilePath FROM messages m JOIN sessions s ON s.SessionID = m.SessionID
-        JOIN users u ON u.UserID = s.SenderID
-        WHERE u.ExpiresAt <= ? AND m.FilePath IS NOT NULL""", (now,))]
-    db.execute("DELETE FROM users WHERE ExpiresAt <= ?", (now,))
-    db.commit()
-    return files
+    """Deletes expired demo users and everything linked to them."""
+    _update("DELETE FROM users WHERE ExpiresAt <= ?", (int(time.time()),))
+
+
+def getNextExpiry():
+    """When the next demo ends, or None."""
+    return getDB().execute("SELECT MIN(ExpiresAt) FROM users").fetchone()[0]

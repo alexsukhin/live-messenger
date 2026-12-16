@@ -1,15 +1,40 @@
 const csrfToken = document.querySelector("meta[name=csrf-token]").content;
 
+//The server did not answer, or is still waking up, so trying again may work
+export class ConnectionError extends Error {}
+
+export const wait = ms => new Promise(resolve => { setTimeout(resolve, ms); });
+
+export function connectionNotice() {
+    return navigator.onLine === false
+        ? "You are offline. This page will carry on by itself when you are back."
+        : "The server is waking up, which takes about a minute. This page will carry on by itself.";
+}
+
+//Reading keeps trying until the server answers. So does anything marked as safe to repeat.
+export async function api(path, {repeat = false, ...options} = {}) {
+    for (;;) {
+        try {
+            return await callOnce(path, options);
+        } catch (error) {
+            if (!(error instanceof ConnectionError) || (options.method && !repeat)) throw error;
+            await wait(3000);
+        }
+    }
+}
+
 //Calls a JSON route. Demo users send their token, everyone else is known by their login cookie.
-export async function api(path, {method = "GET", body, token} = {}) {
+async function callOnce(path, {method = "GET", body, token} = {}) {
     const headers = {"X-CSRFToken": csrfToken};
     if (token) headers["X-Demo-Token"] = token;
     if (body) headers["Content-Type"] = "application/json";
 
     const response = await fetch(path, {method, headers, body: body && JSON.stringify(body)})
-        .catch(() => { throw new Error("No connection."); });
-    const data = await response.json().catch(() => ({}));
+        .catch(() => { throw new ConnectionError("No connection."); });
+    //While the server sleeps, the host may answer for it with a page of its own
+    const data = await response.json().catch(() => ({retry: response.ok || response.status >= 502}));
     if (response.status === 401 && !token) location.href = "/login";
+    if (data?.retry) throw new ConnectionError("The server is not ready.");
     if (!response.ok) throw new Error(data.error || "Something went wrong. Try again.");
     return data;
 }

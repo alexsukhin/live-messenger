@@ -1,5 +1,5 @@
 //Runs two real clients on one page, and shows what the server stored between them.
-import {api, arrayBuffertoBase64, Base64toArrayBuffer, element, formatTime} from "./functions.js";
+import {api, arrayBuffertoBase64, Base64toArrayBuffer, connectionNotice, element, formatTime} from "./functions.js";
 import {MemoryKeyStore} from "./indexeddb.js";
 import {ChangedMessageError, ChatClient, ChatView} from "./chat.js";
 import {changeOneCharacter} from "./attack.js";
@@ -221,7 +221,8 @@ async function crossOver(message, content, senderSide, whenStored) {
 }
 
 async function start() {
-    const {users, expiresAt} = await api("/demo/start", {method: "POST"});
+    const slow = setTimeout(() => { message.textContent = connectionNotice(); }, 4000);
+    const {users, expiresAt} = await api("/demo/start", {method: "POST", repeat: true});
     const clients = users.map(user => new ChatClient({
         userID: user.userID, token: user.token, keyStore: new MemoryKeyStore()}));
     await Promise.all(clients.map(client => client.start()));
@@ -239,10 +240,13 @@ async function start() {
             crossOver(message, content, index ? "alice" : "bob", () => showStored(people));
     }
 
+    clearTimeout(slow);
     guide.start();
     message.textContent = `This chat deletes itself at ${formatTime(expiresAt)}.`;
     setTimeout(() => {
         clients.forEach(client => client.socket.disconnect());
+        //Any visit after this time makes the server delete the rows, so this one does
+        fetch("/demo").catch(() => {});
         message.textContent = "This chat has been deleted. ";
         const again = element("button", "link", "Start another");
         again.onclick = () => location.reload();
@@ -250,7 +254,7 @@ async function start() {
         stored.replaceChildren();
         document.getElementById("guide").hidden = true;
         page.querySelectorAll("textarea, button:not([data-show], .link), input").forEach(control => { control.disabled = true; });
-    }, expiresAt * 1000 - Date.now());
+    }, (expiresAt + 1) * 1000 - Date.now());
 }
 
 //On a phone there is room for one column at a time

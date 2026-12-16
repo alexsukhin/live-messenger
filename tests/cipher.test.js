@@ -8,6 +8,7 @@ globalThis.document = {querySelector: () => ({content: "csrf"})};
 const {xorManager, WrongPasswordError} = await import("../app/static/js/xor.js");
 const {ChangedMessageError, ChatClient} = await import("../app/static/js/chat.js");
 const {changeOneCharacter} = await import("../app/static/js/attack.js");
+const {api, ConnectionError} = await import("../app/static/js/functions.js");
 const {MemoryKeyStore} = await import("../app/static/js/indexeddb.js");
 
 const encode = text => new TextEncoder().encode(text);
@@ -118,7 +119,7 @@ function browser(userID, otherID) {
         stored.messages.push({...packet, senderID: userID, recipientID: otherID, messageID: stored.messages.length});
         return {ok: true, messageID: stored.messages.length - 1};
     };
-    globalThis.io = () => ({on() {}, emit, emitWithAck: emit, timeout: () => ({emitWithAck: emit})});
+    globalThis.io = () => ({on() {}, emit, emitWithAck: emit, connected: true, timeout: () => ({emitWithAck: emit})});
     return client;
 }
 
@@ -237,4 +238,40 @@ test("the server is never sent the password, or anything made from it alone", as
             expect(everything).not.toContain(Buffer.from(secret).toString(form).replace(/=+$/, ""));
         }
     }
+});
+
+test("calls wait for a server that is waking up, and posts are only repeated when that is safe", async () => {
+    const replies = [
+        () => { throw new TypeError("no connection"); },
+        () => new Response("<html>Service waking up</html>", {status: 503}),
+        () => new Response(JSON.stringify({error: "The database is waking up.", retry: true}), {status: 503}),
+        () => new Response("null"),
+    ];
+    const pause = globalThis.setTimeout;
+    globalThis.setTimeout = task => pause(task, 0);
+    try {
+        let calls = 0;
+        globalThis.fetch = async () => replies[calls++]();
+        expect(await api("/get-RSA-public-key/2")).toBe(null);
+        expect(calls).toBe(4);
+        calls = 0;
+        await expect(api("/insert-session/2", {method: "POST", body: {}})).rejects.toThrow(ConnectionError);
+        expect(calls).toBe(1);
+    } finally {
+        globalThis.setTimeout = pause;
+    }
+});
+
+test("a message with no reply is sent again as the same message", async () => {
+    const outgoing = {clientID: crypto.randomUUID(), cipher: "AES", text: "hello"};
+    const working = ann.socket.timeout;
+    ann.socket.timeout = () => ({emitWithAck: async () => { throw new Error("timed out"); }});
+    await expect(ann.send(2, outgoing)).rejects.toThrow(ConnectionError);
+    const first = JSON.stringify(outgoing.packet);
+    ann.socket.connected = false;
+    await expect(ann.send(2, outgoing)).rejects.toThrow(ConnectionError);
+    Object.assign(ann.socket, {connected: true, timeout: working});
+    await ann.send(2, outgoing);
+    expect(JSON.stringify(outgoing.packet)).toBe(first);
+    expect(stored.messages.length).toBe(1);
 });

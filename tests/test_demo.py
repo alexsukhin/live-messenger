@@ -1,9 +1,8 @@
 import base64
-import sqlite3
-from pathlib import Path
+import time
 
 import pytest
-from conftest import Person, packet
+from conftest import Person, packet, query
 
 from app.demo import deleteExpired
 
@@ -24,15 +23,17 @@ def pair(app):
 
 
 def send(sender, recipient, **kwargs):
-    sessionID = sender.startSession(recipient.id).json["sessionID"]
-    return sender.socket().emit("message", packet(sessionID, **kwargs), callback=True)
+    session = sender.startSession(recipient.id).json
+    if "error" in session:
+        return session
+    return sender.socket().emit("message", packet(session["sessionID"], **kwargs), callback=True)
 
 
 def test_server_view_is_the_stored_row(app, pair):
     alice, bob = pair
     assert send(alice, bob)["ok"]
     [shown] = alice.get("/demo/server-view").json["messages"]
-    [stored] = sqlite3.connect(app.config["DATABASE"]).execute("SELECT EncryptedContent FROM messages").fetchone()
+    [[stored]] = query(app, "SELECT EncryptedContent FROM messages")
     assert shown["content"] == stored and (shown["sender"], shown["recipient"]) == ("Alice", "Bob")
 
 
@@ -47,8 +48,7 @@ def test_demos_cannot_see_each_other_or_real_users(app, people, pair):
 
 
 def test_real_users_cannot_add_demo_users(app, people, pair):
-    [name] = sqlite3.connect(app.config["DATABASE"]).execute(
-        "SELECT Username FROM users WHERE UserID = ?", (pair[0].id,)).fetchone()
+    [[name]] = query(app, "SELECT Username FROM users WHERE UserID = ?", (pair[0].id,))
     people[0].add(name)
     assert [u["username"] for u in people[0].get("/get-chat-users").json] == ["ben"]
 
@@ -62,16 +62,25 @@ def test_expired_demos_are_deleted(app, people, chat, pair):
     send(alice, bob, content=b"f" * 60, dataFormat="file")
     socket = alice.socket()
     sessionID = alice.startSession(bob.id).json["sessionID"]
-    db = sqlite3.connect(app.config["DATABASE"])
-    with db:
-        db.execute("UPDATE users SET ExpiresAt = 1 WHERE DemoID IS NOT NULL")
+    query(app, "UPDATE users SET ExpiresAt = 1 WHERE DemoID IS NOT NULL")
     with app.app_context():
         deleteExpired()
-    counts = [db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] for table in ("users", "sessions", "messages")]
-    assert counts == [4, 1, 2]  # the real accounts and their chat are untouched
-    assert len(list(Path(app.config["UPLOAD_DIR"]).iterdir())) == 1
+    counts = [query(app, f"SELECT COUNT(*) FROM {table}")[0][0] for table in ("users", "sessions", "messages", "files")]
+    assert counts == [4, 1, 2, 1]  # the real accounts and their chat are untouched
     assert alice.get("/get-chat-users").status_code == 401
     assert "error" in socket.emit("message", packet(sessionID), callback=True)
+
+
+def test_the_next_visit_deletes_an_expired_demo(app, pair, monkeypatch):
+    expiresAt = query(app, "SELECT MAX(ExpiresAt) FROM users")[0][0]
+    monkeypatch.setattr(time, "time", lambda: expiresAt - 1)
+    app.test_client().get("/demo")
+    assert query(app, "SELECT COUNT(*) FROM users") == [(2,)]
+    monkeypatch.setattr(time, "time", lambda: expiresAt)
+    app.test_client().get("/health")
+    assert query(app, "SELECT COUNT(*) FROM users") == [(2,)]
+    app.test_client().get("/demo")
+    assert query(app, "SELECT COUNT(*) FROM users") == [(0,)]
 
 
 def tamper(person, messageID, content):
@@ -91,14 +100,13 @@ def test_tampering_stays_inside_the_visitors_own_demo(app, people, chat, pair):
     alice, bob = pair
     carol, dave = startDemo(app)
     theirs = send(carol, dave)["messageID"]
-    database = sqlite3.connect(app.config["DATABASE"])
-    before = database.execute("SELECT * FROM messages").fetchall()
+    before = query(app, "SELECT * FROM messages ORDER BY MessageID")
     assert tamper(alice, chat["text"], b"x" * 48).status_code == 404  # a real chat
     assert tamper(alice, theirs, b"x" * 48).status_code == 404  # someone else's demo
     assert tamper(people[0], chat["text"], b"x" * 48).status_code == 401  # a real user, on their own message
     people[0].demoToken = "forged"
     assert tamper(people[0], chat["text"], b"x" * 48).status_code == 401
-    assert database.execute("SELECT * FROM messages").fetchall() == before
+    assert query(app, "SELECT * FROM messages ORDER BY MessageID") == before
 
 
 def test_tampering_cannot_store_anything_bigger_or_other(pair):
@@ -122,8 +130,8 @@ def test_demo_limits(app, pair):
 
 @pytest.mark.parametrize("setting", ["DEMO_MAX_BYTES", "DEMO_MAX_TOTAL_BYTES"])
 def test_demo_storage_is_limited(app, people, chat, pair, setting):
-    app.config[setting] = 100  # the real chat's 147 bytes do not count
+    app.config[setting] = 1024 * 2 + 600  # room for one file. The real chat does not count
     assert send(*pair, content=b"f" * 60, dataFormat="file")["ok"]
     assert "error" in send(*pair, content=b"f" * 60, dataFormat="file")
     assert "error" in send(pair[1], pair[0], content=b"f" * 60, dataFormat="file")
-    assert len(list(Path(app.config["UPLOAD_DIR"]).iterdir())) == 2
+    assert query(app, "SELECT COUNT(*) FROM files") == [(2,)]

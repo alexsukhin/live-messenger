@@ -1,5 +1,5 @@
 //The dashboard: the list of chats beside the open one.
-import {element, initials, formatDay, formatTime} from "./functions.js";
+import {connectionNotice, element, initials, formatDay, formatTime} from "./functions.js";
 import {BrowserKeyStore} from "./indexeddb.js";
 import {ChatClient, ChatView} from "./chat.js";
 
@@ -69,6 +69,15 @@ const addUser = document.getElementById("add-user-dialog");
 document.getElementById("add-user").onclick = () => addUser.showModal();
 document.getElementById("cancel-add").onclick = () => addUser.close();
 
+const failed = document.getElementById("failed");
+const slow = setTimeout(() => {
+    failed.textContent = connectionNotice();
+    failed.hidden = false;
+}, 4000);
+
+//Messages that are still waiting exist only on this page
+window.addEventListener("beforeunload", event => { if (view.unsent.size > 0) event.preventDefault(); });
+
 try {
     await client.start();
     showNotice();
@@ -78,13 +87,16 @@ try {
     };
     client.addEventListener("message", updateChatList);
     client.addEventListener("sent", updateChatList);
+    client.addEventListener("connection", ({detail: online}) => { if (online) updateChatList(); });
     //The server sends this page to the login form, unless the login is still good
     client.addEventListener("refused", () => location.reload());
     window.addEventListener("hashchange", showChat);
     await updateChatList();
+    clearTimeout(slow);
+    failed.hidden = true;
     await showChat();
 } catch (error) {
-    const failed = document.getElementById("failed");
+    clearTimeout(slow);
     failed.textContent = error.message;
     failed.hidden = false;
 }

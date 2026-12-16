@@ -1,14 +1,14 @@
--- Everything the server stores. It never holds a private key or an unwrapped AES key.
+-- Everything the server stores, in SQLite or Postgres. db.py adjusts the few words that differ. It never holds a private key or an unwrapped AES key.
 
 CREATE TABLE IF NOT EXISTS users (
     UserID INTEGER PRIMARY KEY AUTOINCREMENT,
-    Username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    Username TEXT NOT NULL,
     PasswordHash TEXT,                 -- salted scrypt; NULL for demo users, who cannot log in
     FirstName TEXT NOT NULL,
     LastName TEXT NOT NULL,
     PublicRSAKey TEXT,                 -- JWK, made in the browser
     DemoID TEXT,                       -- set only for the two users of a /demo visit
-    ExpiresAt INTEGER                  -- unix seconds, demo users only
+    ExpiresAt BIGINT                   -- unix seconds, demo users only
 );
 
 -- One row per direction, so each side has its own unread counter
@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS connections (
     SenderID INTEGER NOT NULL REFERENCES users(UserID) ON DELETE CASCADE,
     RecipientID INTEGER NOT NULL REFERENCES users(UserID) ON DELETE CASCADE,
     NotificationCounter INTEGER NOT NULL DEFAULT 0,
-    LastActivity INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+    LastActivity BIGINT NOT NULL,
     -- What the sender chose to send with. Only for showing to the recipient: browsers never obey it.
     Cipher TEXT NOT NULL DEFAULT 'AES' CHECK (Cipher IN ('AES', 'XOR')),
     PRIMARY KEY (SenderID, RecipientID)
@@ -37,14 +37,21 @@ CREATE TABLE IF NOT EXISTS messages (
     ClientID TEXT NOT NULL,            -- made by the sender, so a retry is not stored twice
     DataFormat TEXT NOT NULL CHECK (DataFormat IN ('text', 'file')),
     EncryptedContent TEXT,             -- base64 ciphertext, for text
-    FilePath TEXT,                     -- random name in the uploads folder, for files
     Size INTEGER NOT NULL,
     IV TEXT NOT NULL,
-    Timestamp INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+    Timestamp BIGINT NOT NULL,
     Cipher TEXT NOT NULL DEFAULT 'AES' CHECK (Cipher IN ('AES', 'XOR')),
     Salt TEXT CHECK ((Cipher = 'XOR') = (Salt IS NOT NULL)),
     UNIQUE (SessionID, ClientID)
 );
 
+-- The encrypted files, apart from messages so that listing a chat does not read them
+CREATE TABLE IF NOT EXISTS files (
+    MessageID INTEGER PRIMARY KEY REFERENCES messages(MessageID) ON DELETE CASCADE,
+    Content BLOB NOT NULL
+);
+
+-- Two names cannot differ only in capitals
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_name ON users (lower(Username));
 CREATE INDEX IF NOT EXISTS idx_sessions_pair ON sessions (SenderID, RecipientID);
 CREATE INDEX IF NOT EXISTS idx_users_expiry ON users (ExpiresAt);

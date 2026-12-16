@@ -3,11 +3,12 @@ import base64
 import json
 from functools import wraps
 
-from flask import Blueprint, abort, current_app, g, jsonify, request, send_from_directory
+from flask import Blueprint, Response, abort, g, jsonify, request
 from flask_login import current_user
 
 from . import limiter, queries
 from .demo import userFromToken
+from .limits import storageError
 
 views = Blueprint("views", __name__)
 
@@ -110,6 +111,9 @@ def insertSession(recipientID):
     senderKey, recipientKey = data.get("senderEncryptedAESKey"), data.get("recipientEncryptedAESKey")
     if not (isBase64(senderKey, 256, 256) and isBase64(recipientKey, 256, 256)):
         return jsonify(error="Invalid session keys."), 400
+    error = storageError(g.user, 0)
+    if error:
+        return jsonify(error=error), 507
     return jsonify(sessionID=queries.insertSession(g.user.id, recipientID, senderKey, recipientKey))
 
 
@@ -125,7 +129,9 @@ def getChatMessages(otherID):
 def getFile(messageID):
     """Still encrypted. Only the two people in the chat can download it."""
     message = queries.getMessage(messageID)
-    if message is None or not message["FilePath"] or g.user.id not in (message["SenderID"], message["RecipientID"]):
+    if message is None or g.user.id not in (message["SenderID"], message["RecipientID"]):
         abort(404)
-    return send_from_directory(current_app.config["UPLOAD_DIR"], message["FilePath"],
-                               mimetype="application/octet-stream", as_attachment=True)
+    content = queries.getFile(messageID)
+    if content is None:
+        abort(404)
+    return Response(content, mimetype="application/octet-stream", headers={"Content-Disposition": "attachment"})

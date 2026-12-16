@@ -27,7 +27,7 @@ def validate(username=None, password=None, names=()):
 
 
 def field(name):
-    return request.form.get(name, "").strip()
+    return request.form.get(name, "").replace("\0", "").strip()  # Postgres cannot hold a null character
 
 
 @routes.get("/")

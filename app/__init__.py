@@ -2,22 +2,31 @@ import os
 import secrets
 from pathlib import Path
 
+import psycopg
 from dotenv import load_dotenv
-from flask import Flask, jsonify, redirect, render_template, request, url_for
+from flask import Flask, current_app, g, jsonify, redirect, render_template, request, url_for
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
-from flask_login import LoginManager
+from flask_login import AnonymousUserMixin, LoginManager
 from flask_wtf.csrf import CSRFError, CSRFProtect
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from . import queries
-from .db import getDB, initDB
+from .db import initDB
 
 csrf = CSRFProtect()
-limiter = Limiter(get_remote_address, storage_uri="memory://")
 loginManager = LoginManager()
 
-MAX_FILE_BYTES = 5 * 1024 * 1024
+MB = 1024 * 1024
+MAX_FILE_BYTES = 5 * MB
+
+
+def visitorAddress():
+    """Who to count for the rate limits. Some hosts give the visitor's address in a header of their own."""
+    return request.headers.get(current_app.config["CLIENT_IP_HEADER"], "") or get_remote_address()
+
+
+limiter = Limiter(visitorAddress, storage_uri="memory://")
 
 
 def localSecret(dataDir):
@@ -35,10 +44,26 @@ def environmentSecret():
     return secret
 
 
-def failure(code, title, message):
+def chosenPostgres():
+    """The address of the Postgres database, or None for SQLite.
+
+    DATABASE_URL does nothing without USE_POSTGRES=1, so an address left in .env cannot change where data goes.
+    """
+    if os.getenv("USE_POSTGRES") != "1":
+        if os.getenv("RENDER"):
+            raise RuntimeError("Render deletes local files when it restarts, so SQLite would lose everything. "
+                               "Set USE_POSTGRES=1 and DATABASE_URL.")
+        return None
+    url = os.getenv("DATABASE_URL") or ""
+    if not url.startswith(("postgresql://", "postgres://")):
+        raise RuntimeError("USE_POSTGRES is 1, so DATABASE_URL must be set to an address that starts with postgresql://")
+    return url
+
+
+def failure(code, title, message, **extra):
     """Page scripts get JSON. Anything else gets a page."""
     if "X-CSRFToken" in request.headers:
-        return jsonify(error=message), code
+        return jsonify(error=message, **extra), code
     return render_template("error.html", title=title, message=message), code
 
 
@@ -46,16 +71,16 @@ def createApp(**overrides):
     load_dotenv()
     app = Flask(__name__)
 
+    postgresURL = overrides.pop("POSTGRES_URL", None) or chosenPostgres()
     dataDir = Path(overrides.pop("DATA_DIR", None) or os.getenv("DATA_DIR") or app.instance_path).resolve()
-    uploads = dataDir / "uploads"
-    uploads.mkdir(parents=True, exist_ok=True)
 
     app.config.update(
         DATABASE=str(dataDir / "messenger.db"),
-        UPLOAD_DIR=str(uploads),
         MAX_FILE_BYTES=MAX_FILE_BYTES,
-        USER_MAX_BYTES=100 * 1024 * 1024,
+        USER_MAX_BYTES=100 * MB,
+        MAX_TOTAL_BYTES=10 * 1024 * MB,
         MAX_CONTENT_LENGTH=256 * 1024,
+        CLIENT_IP_HEADER=os.getenv("CLIENT_IP_HEADER", ""),
         ALLOW_SIGNUP=os.getenv("ALLOW_SIGNUP", "1") != "0",
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
@@ -63,21 +88,32 @@ def createApp(**overrides):
         WTF_CSRF_TIME_LIMIT=None,
         DEMO_MINUTES=30,
         DEMO_MAX_MESSAGES=100,
-        DEMO_MAX_FILE_BYTES=1024 * 1024,
-        DEMO_MAX_BYTES=3 * 1024 * 1024,
+        DEMO_MAX_FILE_BYTES=1 * MB,
+        DEMO_MAX_BYTES=3 * MB,
         DEMO_MAX_ACTIVE=200,
-        DEMO_MAX_TOTAL_BYTES=100 * 1024 * 1024,
+        DEMO_MAX_TOTAL_BYTES=100 * MB,
     )
+    if postgresURL:
+        # Fits in a free 1 GB database, with room for indexes and for rows that are deleted but not yet cleared
+        app.config.update(USER_MAX_BYTES=25 * MB, MAX_TOTAL_BYTES=300 * MB, DEMO_MAX_TOTAL_BYTES=60 * MB)
     app.config.update(overrides)
     if not app.config.get("SECRET_KEY"):
-        app.config["SECRET_KEY"] = environmentSecret() or localSecret(dataDir)
+        app.config["SECRET_KEY"] = environmentSecret()
+        if not app.config["SECRET_KEY"] and postgresURL:
+            raise RuntimeError("SECRET_KEY must be set when using Postgres, or every restart would log everyone out. "
+                               "See .env.example.")
+    if not postgresURL:
+        dataDir.mkdir(parents=True, exist_ok=True)
+        app.config["SECRET_KEY"] = app.config["SECRET_KEY"] or localSecret(dataDir)
 
-    from .demo import demo, purgeExpired
+    from .demo import deleteExpired, demo, purgeExpired
     from .routes import routes
     from .socket import socketio
     from .views import views
 
-    initDB(app)
+    initDB(app, postgresURL)
+    with app.app_context():
+        deleteExpired()
     csrf.init_app(app)
     limiter.init_app(app)
     loginManager.init_app(app)
@@ -121,10 +157,21 @@ def createApp(**overrides):
     def serverError(_error):
         return failure(500, "Something broke", "That did not work. Try again in a moment.")
 
-    # Hosts call this every few seconds, which also keeps expired demos from lingering on a quiet site
+    @app.errorhandler(psycopg.OperationalError)
+    def databaseAsleep(error):
+        app.logger.error("The database did not answer: %s", type(error).__name__)
+        if isinstance(error, psycopg.errors.DiskFull):
+            return failure(507, "Storage full", "This server's storage is full.")
+        g._login_user = AnonymousUserMixin()  # Or showing the page would look the user up, and fail again
+        reply = app.make_response(failure(
+            503, "Waking up", "The database is waking up. This page will try again by itself.", retry=True))
+        if request.method == "GET":
+            reply.headers["Refresh"] = "5"
+        return reply
+
+    # Hosts call this every few seconds. It leaves the database alone, because using it would keep Neon awake
     @app.get("/health")
     def health():
-        getDB().execute("SELECT 1 FROM users LIMIT 1")
         return jsonify(status="ok")
 
     @app.after_request
