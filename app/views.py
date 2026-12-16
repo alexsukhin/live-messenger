@@ -1,190 +1,131 @@
-from flask import Blueprint, request, jsonify
-from flask_login import login_required, current_user
-from .queries import *
+"""JSON routes used by the page scripts. Each one checks that the caller may see what they ask for."""
 import base64
+import json
+from functools import wraps
 
+from flask import Blueprint, abort, current_app, g, jsonify, request, send_from_directory
+from flask_login import current_user
+
+from . import limiter, queries
+from .demo import userFromToken
 
 views = Blueprint("views", __name__)
 
-#Creating HTML routes for SQL queries
-#Encrypted data is stored in routes
 
-#HTML route for inserting a new session into sessions database
-@views.route("/insert-session/<conversationID>/<senderID>/<recipientID>/<cipher>", methods=["POST"])
-@login_required
-def insert_session(conversationID, senderID, recipientID, cipher):
-    data = request.get_json()
-    senderEncryptedAESKey = data.get("senderEncryptedAESKey")
-    recipientEncryptedAESKey = data.get("recipientEncryptedAESKey")
-
-    insertSession(conversationID, senderID, recipientID, cipher, senderEncryptedAESKey, recipientEncryptedAESKey)
-
-    return jsonify({"message": "Session inserted successfully"})
-
-@views.route("/insert-connection/<recipientID>")
-@login_required
-def insert_connection(recipientID):
-    insertConnection(current_user.id, recipientID)
-
-    return jsonify({"message": "Connection inserted successfully"})
-
-#HTML route for inserting a new conversation into conversations database
-@views.route("/insert-conversation/<connectionID>")
-@login_required
-def insert_conversation(connectionID):
-    insertConversation(connectionID)
-    return jsonify({"message": "Conversation inserted successfully"})
-
-#HTML route for updating the timestamp in conversations database
-@views.route("/update-RSA-public-key/<publicRSAKey>")
-@login_required
-def update_RSA_public_key(publicRSAKey):
-    updateRSAPublicKey(current_user.id, publicRSAKey)
-    return jsonify({"message": "Updated public RSA key successfully"})
-
-#HTML route for updating the timestamp in conversations database
-@views.route("/update-RSA-private-key/<privateRSAKey>")
-@login_required
-def update_RSA_private_key(privateRSAKey):
-    updateRSAPrivateKey(current_user.id, privateRSAKey)
-    return jsonify({"message": "Updated private RSA key successfully"})
-
-#HTML route for updating the timestamp in conversations database
-@views.route("/update-conversation/<conversationID>")
-@login_required
-def update_conversation(conversationID):
-    updateConversation(conversationID)
-    return jsonify({"message": "Conversation timestamp updated successfully"})
+def chatUserRequired(view):
+    """Accepts a logged-in user, or a demo user through its token. Sets g.user."""
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        token = request.headers.get("X-Demo-Token")
+        if token:
+            g.user = userFromToken(token)
+        else:
+            g.user = current_user if current_user.is_authenticated else None
+        if g.user is None:
+            return jsonify(error="You are not logged in."), 401
+        return view(*args, **kwargs)
+    return wrapped
 
 
-@views.route("/update-AES-cipher")
-@login_required
-def update_AES_cipher():
-    updateAESCipher(current_user.id)
-    return jsonify({"message": "Updated cipher to AES-RSA"})
-
-@views.route("/update-XOR-cipher")
-@login_required
-def update_XOR_cipher():
-    updateXORCipher(current_user.id)
-    return jsonify({"message": "Updated cipher to XOR"})
-
-@views.route("/update-XOR-hashed-password/<hashedPassword>/<conversationID>")
-@login_required
-def update_XOR_hashed_password(hashedPassword, conversationID):
-    updateXORHashedPassword(hashedPassword, conversationID)
-    return jsonify({"message": "Updated XOR Hashed Password"})
+def requireConnection(otherID):
+    # 404 and not 403, so the reply does not reveal whether the user exists
+    if not queries.connectionExists(g.user.id, otherID):
+        abort(404)
 
 
-#HTML route for checking if user already has a conversation with another user
-@views.route("/check-conversation/<connectionID>")
-@login_required
-def check_conversation(connectionID):
-    if conversationExists(connectionID):
-        return jsonify(True)
-    else:
-        return jsonify(False)
-
-#HTML route for getting user's ID
-@views.route("/get-sender-id")
-@login_required
-def get_id():
-    id = current_user.id
-    return jsonify(id)
-    
-#HTML route for getting connection ID between two users
-@views.route("/get-connection-id/<recipientID>")
-@login_required
-def get_connection_id(recipientID):
-    senderConnectionID = getConnectionID(current_user.id, recipientID)
-    recipientConnectionID = getConnectionID(recipientID, current_user.id)
-    return jsonify(senderConnectionID, recipientConnectionID)
-
-#HTML route for getting latest conversation ID between two users
-@views.route("/get-conversation-id/<connectionID>")
-@login_required
-def get_conversation_id(connectionID):
-    conversationID = getConversationID(connectionID)
-    return jsonify(conversationID)
-
-#HTML route for getting latest session ID between two users
-@views.route("/get-latest-session-id/<conversationID>")
-@login_required
-def get_latest_session_id(conversationID):
-    sessionID = getLatestSessionID(conversationID)
-    return jsonify(sessionID)
-
-@views.route("/get-session-data/<sessionID>")
-@login_required
-def get_session_data(sessionID):
-    sessionID = getSessionData(sessionID)
-    return jsonify(sessionID)
-
-#HTML route for getting all messages within a conversation to retrieve chat history
-@views.route("/get-chat-messages/<recipientID>")
-@login_required
-def get_chat_messages(recipientID):
-    messages = getChatMessages(current_user.id, recipientID)
-    
-    for message in messages:
-        if message["dataFormat"] != "text/short":
-            #read file and write to encryptedContent in message
-            with open(message["filePath"], "rb") as file:
-                encryptedContent = file.read()
-
-                #https://stackoverflow.com/questions/23164058/how-to-encode-text-to-base64-in-python
-                base64Data = base64.b64encode(encryptedContent).decode("utf-8")
-                message["content"] = base64Data
+def isBase64(value, minBytes, maxBytes):
+    if not isinstance(value, str) or len(value) > maxBytes * 2:
+        return False
+    try:
+        return minBytes <= len(base64.b64decode(value, validate=True)) <= maxBytes
+    except ValueError:
+        return False
 
 
-    return jsonify(messages)
-
-#HTML route for getting chat users for chat list in dashboard
-@views.route("/get-chat-users")
-@login_required
-def get_chat_users():
-    chatUsers = getChatUsers(current_user.id)
-    return jsonify(chatUsers)
+def validPublicKey(value):
+    """Only a public RSA-2048 JWK. Anything holding a private part is refused."""
+    if not isinstance(value, dict) or set(value) - {"kty", "n", "e", "alg", "ext", "key_ops"}:
+        return False
+    return value.get("kty") == "RSA" and value.get("e") == "AQAB" and \
+        isinstance(value.get("n"), str) and len(value["n"]) == 342
 
 
-@views.route("/get-RSA-public-key/<userID>")
-@login_required
-def get_RSA_public_key(userID):
-    RSAPublicKey = getRSAPublicKey(userID)
-    return jsonify(RSAPublicKey[0])
+@views.errorhandler(404)
+def notFound(_error):
+    return jsonify(error="Not found."), 404
 
-@views.route("/get-RSA-private-key")
-@login_required
-def get_RSA_private_key():
-    RSAPrivateKey = getRSAPrivateKey(current_user.id)
-    return jsonify(RSAPrivateKey[0])
 
-@views.route("/get-encrypted-AES-key/<sessionID>")
-@login_required
-def get_encrypted_AES_key(sessionID):
-    encryptedAESKeyDict = getEncryptedAESKey(sessionID)
+@views.get("/get-chat-users")
+@chatUserRequired
+def getChatUsers():
+    return jsonify(queries.getChatUsers(g.user.id))
 
-    #Sends encryptedAESKeys as base64 strings in a dictionary
-    return jsonify(encryptedAESKeyDict)
 
-@views.route("/get-cipher/<userID>")
-@login_required
-def get_cipher(userID):
-    cipher = getCipher(userID)
+@views.get("/get-connections/<int:userID>")
+@chatUserRequired
+def getConnections(userID):
+    """Your own contacts, or those of a direct contact (used for suggestions)."""
+    if userID != g.user.id:
+        requireConnection(userID)
+    return jsonify(queries.getConnections(userID))
 
-    return jsonify(cipher[0])
 
-@views.route("/get-XOR-hashed-password/<conversationID>")
-@login_required
-def get_XOR_hashed_password(conversationID):
-    XORHashedPassword = getXORHashedPassword(conversationID)
+@views.post("/insert-connection/<int:otherID>")
+@chatUserRequired
+def insertConnection(otherID):
+    """Adds a suggested user. Only works for someone you share a contact with."""
+    if otherID == g.user.id or not queries.shareConnection(g.user.id, otherID):
+        abort(404)
+    queries.insertConnection(g.user.id, otherID)
+    return jsonify(ok=True)
 
-    return jsonify(XORHashedPassword[0])
-    
 
-@views.route("/get-connections/<userID>")
-@login_required
-def get_connections(userID):
+@views.get("/get-RSA-public-key/<int:userID>")
+@chatUserRequired
+def getPublicKey(userID):
+    if userID != g.user.id:
+        requireConnection(userID)
+    user = queries.getUserByID(userID)
+    return jsonify(json.loads(user.publicRSAKey) if user and user.publicRSAKey else None)
 
-    connections = getConnections(userID)
-    return jsonify(connections)
+
+@views.post("/update-RSA-public-key")
+@chatUserRequired
+def updatePublicKey():
+    data = request.get_json(silent=True)
+    publicKey = data.get("publicKey") if isinstance(data, dict) else None
+    if not validPublicKey(publicKey):
+        return jsonify(error="That is not a valid public key."), 400
+    queries.updateRSAPublicKey(g.user.id, json.dumps(publicKey))
+    return jsonify(ok=True)
+
+
+@views.post("/insert-session/<int:recipientID>")
+@chatUserRequired
+@limiter.limit("60 per minute")
+def insertSession(recipientID):
+    requireConnection(recipientID)
+    data = request.get_json(silent=True)
+    data = data if isinstance(data, dict) else {}
+    senderKey, recipientKey = data.get("senderEncryptedAESKey"), data.get("recipientEncryptedAESKey")
+    if not (isBase64(senderKey, 256, 256) and isBase64(recipientKey, 256, 256)):
+        return jsonify(error="Invalid session keys."), 400
+    return jsonify(sessionID=queries.insertSession(g.user.id, recipientID, senderKey, recipientKey))
+
+
+@views.get("/get-chat-messages/<int:otherID>")
+@chatUserRequired
+def getChatMessages(otherID):
+    requireConnection(otherID)
+    return jsonify(queries.getChatMessages(g.user.id, otherID))
+
+
+@views.get("/get-file/<int:messageID>")
+@chatUserRequired
+def getFile(messageID):
+    """Still encrypted. Only the two people in the chat can download it."""
+    message = queries.getMessage(messageID)
+    if message is None or not message["FilePath"] or g.user.id not in (message["SenderID"], message["RecipientID"]):
+        abort(404)
+    return send_from_directory(current_app.config["UPLOAD_DIR"], message["FilePath"],
+                               mimetype="application/octet-stream", as_attachment=True)

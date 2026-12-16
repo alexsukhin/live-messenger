@@ -1,6 +1,7 @@
-# .gitignore
-
-node_modules
-__pycache__
+__pycache__/
+.pytest_cache/
+.venv/
 venv/
-config.py
+node_modules/
+.env
+instance/

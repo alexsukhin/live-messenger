@@ -1,118 +1,116 @@
-from flask_socketio import SocketIO, join_room
+"""Live messages. The server checks who may post where, and passes on ciphertext it cannot read."""
+import re
+import uuid
+from pathlib import Path
+
+from flask import current_app, request, session
 from flask_login import current_user
-from .queries import insertMessage, insertFile, incrementNotificationCounter, resetNotificationCounter
-import base64
-from datetime import datetime
+from flask_socketio import SocketIO, join_room, leave_room
+
+from . import queries
+from .demo import userFromToken
+from .views import isBase64
+
+MAX_TEXT_BYTES = 16 * 1024
+
+
+def userRoom(userID):
+    return f"user_{userID}"
+
+
+def chatRoom(userID, otherID):
+    """Joined while userID has the chat with otherID open."""
+    return f"room_{userID}_{otherID}"
 
 
 class ChatSocketIO(SocketIO):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
 
-    def handle_connect(self):
-        pass
+    def room_exists(self, room):
+        return room in self.server.manager.rooms.get("/", {})
 
-    def handle_joinroom(self, recipientID):
-        room_id = f"room_{current_user.id}_{recipientID}"
-        join_room(room_id)
+    def chatUser(self):
+        """Looked up on every event, so an expired demo user stops working at once."""
+        return queries.getUserByID(session.get("chatUserID"))
 
-    def room_exists(self, room_name):
-        #Gets list of current online rooms
-        rooms_dict = self.server.manager.rooms
-
-        #Checks if room is in list, representing if user is online
-        if room_name in rooms_dict['/']:
-            return True
+    def handle_connect(self, auth=None):
+        token = auth.get("demoToken") if isinstance(auth, dict) else None
+        if token:
+            user = userFromToken(token)
         else:
+            user = current_user if current_user.is_authenticated else None
+        if user is None:
             return False
-    
-    def emit_message(self, event, data, room):
-        #Emits message to javascript client to push messages in real time
-        if self.room_exists(room):
-            self.emit(event, data, room=room)
+        session["chatUserID"] = user.id
+        join_room(userRoom(user.id))
 
+    def handle_open_chat(self, otherID):
+        user = self.chatUser()
+        if user is None or not isinstance(otherID, int) or not queries.connectionExists(user.id, otherID):
+            return {"error": "You are not connected to this user."}
+        if session.get("openRoom"):
+            leave_room(session["openRoom"])
+        session["openRoom"] = chatRoom(user.id, otherID)
+        join_room(session["openRoom"])
+        queries.resetNotificationCounter(user.id, otherID)
+        return {"ok": True}
 
-    def handle_message(self, sessionID, recipientID, encryptedContent, dataFormat, cipher, IV, salt):
-        senderID = current_user.id
+    def handle_close_chat(self):
+        if session.get("openRoom"):
+            leave_room(session.pop("openRoom"))
 
-        #Stores message in messages database for retrieval when user opens chat
-        if insertMessage(sessionID, encryptedContent, dataFormat, IV, salt):
-        
-            message = {
-                "sessionID": sessionID,
-                "senderID": senderID,
-                "recipientID": recipientID,
-                "content": encryptedContent,
-                "cipher": cipher,
-                "IV": IV,
-                "salt": salt
-            }
+    def handle_message(self, data):
+        """Stores one encrypted message. The reply tells the sender whether it was saved."""
+        user = self.chatUser()
+        if user is None:
+            return {"error": "You are no longer logged in."}
+        if not isinstance(data, dict):
+            return {"error": "That message was not valid."}
 
-        #Emits message to both sender and recipient if they are online
-        self.emit_message("message", message, f"room_{senderID}_{recipientID}")
-        self.emit_message("message", message, f"room_{recipientID}_{senderID}")
+        chat = queries.getSession(data["sessionID"]) if isinstance(data.get("sessionID"), int) else None
+        # Only the person who made a session may post to it
+        if chat is None or chat["SenderID"] != user.id or \
+                not queries.connectionExists(user.id, chat["RecipientID"]):
+            return {"error": "You cannot post to this chat."}
 
+        clientID, IV, content = data.get("clientID"), data.get("IV"), data.get("content")
+        if not isinstance(clientID, str) or not re.fullmatch(r"[0-9a-f-]{36}", clientID) or not isBase64(IV, 12, 12):
+            return {"error": "That message was not valid."}
 
-    def handle_file(self, sessionID, recipientID, encryptedContent, fileName, dataFormat, cipher, IV, salt):
-        senderID = current_user.id
+        config = current_app.config
+        if user.demoID and len(queries.getDemoMessages(user.demoID)) >= config["DEMO_MAX_MESSAGES"]:
+            return {"error": "This demo has reached its message limit."}
 
-        #Creates unique identifier for file name based on current time
-        time = datetime.now()
-        fileName = str(time.hour) + str(time.minute) + str(time.second) + "%" + str(fileName)
-
-        #Sets file path location for server storage
-        filePath = "D:\\Live Messenger\\files\\" + fileName
-
-
-        base64Data = base64.b64encode(encryptedContent).decode()
-
-        #encrypted content is array buffer, base64 data is base 64 string
-        if insertFile(sessionID, filePath, dataFormat, IV, salt):
-            #Try to output real encrypted image
-            with open(filePath, "wb") as file:
-                file.write(encryptedContent)
-
-            file = {
-                "sessionID": sessionID,
-                "senderID": senderID,
-                "recipientID": recipientID,
-                "content": base64Data,
-                "filePath" : filePath,
-                "dataFormat": dataFormat,
-                "cipher": cipher,
-                "IV": IV,
-                "salt": salt
-            }
-
-            #Emits message to both sender and recipient if they are online
-            self.emit_message("file", file, f"room_{senderID}_{recipientID}")
-            self.emit_message("file", file, f"room_{recipientID}_{senderID}")
+        fileName = None
+        if data.get("dataFormat") == "text" and isBase64(content, 17, MAX_TEXT_BYTES):
+            size, text = len(content) * 3 // 4 - content.count("="), content
+        elif data.get("dataFormat") == "file" and isinstance(content, bytes):
+            limit = config["DEMO_MAX_FILE_BYTES"] if user.demoID else config["MAX_FILE_BYTES"]
+            if not 17 <= len(content) <= limit:
+                return {"error": f"Files can be up to {limit // (1024 * 1024)} MB."}
+            # The real name and type are inside the encrypted content, so they never reach the server
+            size, text, fileName = len(content), None, uuid.uuid4().hex
+            (Path(config["UPLOAD_DIR"]) / fileName).write_bytes(content)
         else:
-            print("Failed to insert file, too big")
+            return {"error": "That message is too long."}
 
-    def reset_notification_counter(self, recipientID):
-        senderID = current_user.id
-        
-        #Sets notification counter to 0 in connections database
-        resetNotificationCounter(senderID, recipientID)
+        messageID, new = queries.insertMessage(chat, clientID, data["dataFormat"], text, fileName, size, IV)
+        if not new and fileName:
+            (Path(config["UPLOAD_DIR"]) / fileName).unlink(missing_ok=True)
 
-        self.emit('reset-notification', room=f"room_{senderID}_{recipientID}")
+        row = queries.getMessage(messageID)
+        if new:
+            recipientID = chat["RecipientID"]
+            if not self.room_exists(chatRoom(recipientID, user.id)):
+                queries.incrementNotificationCounter(recipientID, user.id)
+            self.emit("message", queries.messageFor(recipientID, row), to=userRoom(recipientID))
+            # The sender's other tabs. This one already shows the message.
+            self.emit("message", queries.messageFor(user.id, row), to=userRoom(user.id), skip_sid=request.sid)
+        return {"ok": True, "messageID": messageID, "timestamp": row["Timestamp"]}
 
-    def increment_notification_counter(self, recipientID):
 
-        senderID = current_user.id
-
-        #Increments notification counter by one if the recipient's room doesn't exist
-        if (self.room_exists(f"room_{recipientID}_{senderID}") == False):
-            incrementNotificationCounter(senderID, recipientID)
-
-#Creating instance of socket
 socketio = ChatSocketIO()
 
-#Event handlers
-socketio.on_event('connect', socketio.handle_connect)
-socketio.on_event('join-room', socketio.handle_joinroom)
-socketio.on_event('message', socketio.handle_message)
-socketio.on_event('file', socketio.handle_file)
-socketio.on_event('reset-notification', socketio.reset_notification_counter)
-socketio.on_event('increment-notification', socketio.increment_notification_counter)
+socketio.on_event("connect", socketio.handle_connect)
+socketio.on_event("open-chat", socketio.handle_open_chat)
+socketio.on_event("close-chat", socketio.handle_close_chat)
+socketio.on_event("message", socketio.handle_message)

@@ -1,243 +1,134 @@
-from flask import Blueprint, redirect, render_template, request, flash, jsonify, session
-from flask_login import login_user, login_required, logout_user, current_user
-from . import mysql
-from .queries import *
-from .users import User
-from .encryption import encryptionManager
+"""Pages and forms: sign up, log in, chats, profile."""
+import re
+
+from flask import Blueprint, current_app, flash, redirect, render_template, request, url_for
+from flask_login import current_user, login_required, login_user, logout_user
+from werkzeug.security import check_password_hash, generate_password_hash
+
+from . import limiter, queries
+
+routes = Blueprint("routes", __name__)
+
+# Checked when a username does not exist, so both failures take about the same time
+DUMMY_HASH = generate_password_hash("not a real password")
 
 
-class RoutesManager():
-    def __init__(self, encryptionManager):
-        self.encryptionManager = encryptionManager
+def validate(username=None, password=None, names=()):
+    """Returns the first problem found, or None."""
+    for name in names:
+        if not 1 <= len(name) <= 25 or not name.isprintable():
+            return "Names must be 1 to 25 characters."
+    if username is not None and not re.fullmatch(r"[A-Za-z0-9_]{3,20}", username):
+        return "Usernames are 3 to 20 letters, numbers or underscores."
+    if password is not None and not 8 <= len(password) <= 128:
+        return "Passwords must be 8 to 128 characters."
+    return None
 
-    def userExists(self, username):
-        if getUser(username):
-            flash("Username already exists", category="error")
-            return True
-        return False
 
-    def validateLength(self, length, maxLength, errorMessage):
-        if len(length) > maxLength:
-            flash(errorMessage, category="error")
-            return True
-        return False
+def field(name):
+    return request.form.get(name, "").strip()
 
-    def isEmpty(self, length, errorMessage):
-        if len(length) == 0:
-            flash(errorMessage, category="error")
-            return True
-        return False
-    
-    def validateForm(self, input, maxLength, format):
-        if len(input) > maxLength:
-            flash(f"{format} must be {maxLength} characters or less.", category="error")
-            return True
-        elif len(input) == 0:
-            flash(f"{format} cannot be empty.", category="error")
-            return True
-        elif format == "First name" or format == "Last name":
-            if not input.isalpha():
-                flash(f"{format} must be alphabetic.", category="error")
-                return True
-        elif format == "Username" or format == "Password":
-            if not input.isalnum():
-                flash(f"{format} must be alphanumeric.", category="error")
-                return True
-        return False
-                
 
-    def signup(self, firstName, lastName, username, password):
+@routes.get("/")
+def home():
+    return redirect(url_for("routes.dashboard" if current_user.is_authenticated else "routes.login"))
 
-        #If any existing checks return true, flashes error message and returns out of signup function
-        if (
-            self.userExists(username) or
-            self.validateForm(username, 15, "Username") or
-            self.validateForm(password, 50, "Password") or
-            self.validateForm(firstName, 25, "First name") or
-            self.validateForm(lastName, 25, "Last name")
-        ):
-            return
 
-        hashedPassword = self.encryptionManager.hashPassword(password)
-
-        #Inserts user into user database
-        insertUser(username, hashedPassword, firstName, lastName)
-        
-        #Logs user into account and redirects user to dashboard page if user has been inserted into database
-        newUser = getUser(username)
-
-        if newUser:
-            objUser = User(*newUser)
-            login_user(objUser)
-            flash("Account created!", category="success")
-            return True
+@routes.route("/signup", methods=["GET", "POST"])
+@limiter.limit("20 per hour", methods=["POST"])
+def signup():
+    if not current_app.config["ALLOW_SIGNUP"]:
+        return redirect(url_for("demo.page"))
+    if request.method == "POST":
+        username, password = field("username"), request.form.get("password", "")
+        firstName, lastName = field("firstName"), field("lastName")
+        error = validate(username, password, (firstName, lastName))
+        if not error and queries.getUser(username):
+            error = "That username is taken."
+        if error:
+            flash(error, "error")
         else:
-            flash("Error creating account.", category="error")
-            return False
+            userID = queries.insertUser(username, generate_password_hash(password), firstName, lastName)
+            login_user(queries.getUserByID(userID))
+            return redirect(url_for("routes.dashboard"))
+    return render_template("signup.html")
 
-    def login(self, username, password):
 
-            #Hashes password inputted
-            loginHashedPassword = self.encryptionManager.hashPassword(password)
-            user = getUser(username)
+@routes.route("/login", methods=["GET", "POST"])
+@limiter.limit("10 per minute", methods=["POST"])
+def login():
+    if request.method == "POST":
+        user = queries.getUser(field("username"))
+        correct = check_password_hash(user.passwordHash if user else DUMMY_HASH, request.form.get("password", ""))
+        if user and correct:
+            login_user(user)
+            return redirect(url_for("routes.dashboard"))
+        flash("Wrong username or password.", "error")
+    return render_template("login.html")
 
-            if user is None:
-                flash("Username not found.", category="error")
-            #Checks if inputted password doesn't equal to password stored in user database
-            elif loginHashedPassword != user[2]:
-                flash("Incorrect password.", category="error")
-            #Logs user into account and redirects user to dashboard page
-            else:
-                objUser = User(*user)
-                login_user(objUser)
-                flash("Logged in successfully!", category="success")
-                return True
-            return False
 
-    def logout(self):
-        logout_user()
-        return True
+@routes.post("/logout")
+@login_required
+def logout():
+    logout_user()
+    return redirect(url_for("routes.login"))
 
-    def addUser(self, username):
-        recipient = getUser(username)
-        senderID = current_user.id
 
-        #Prerequisite checks for validation for adding a new user
-        if recipient is None:
-            flash("Username not found.", category="error")
+@routes.get("/dashboard")
+@login_required
+def dashboard():
+    return render_template("dashboard.html")
+
+
+@routes.post("/add-user")
+@login_required
+@limiter.limit("30 per minute")
+def addUser():
+    other = queries.getUser(field("username"))
+    if other is None:
+        flash("No one has that username.", "error")
+    elif other.id == current_user.id:
+        flash("You cannot add yourself.", "error")
+    elif queries.connectionExists(current_user.id, other.id):
+        flash(f"{other.username} is already in your chats.", "error")
+    else:
+        queries.insertConnection(current_user.id, other.id)
+    return redirect(url_for("routes.dashboard"))
+
+
+@routes.route("/profile", methods=["GET", "POST"])
+@login_required
+def profile():
+    if request.method == "POST":
+        action, error = request.form.get("action"), None
+        if action == "name":
+            firstName, lastName = field("firstName"), field("lastName")
+            error = validate(names=(firstName, lastName))
+            if not error:
+                queries.updateName(current_user.id, firstName, lastName)
+        elif action == "username":
+            username = field("username")
+            existing = queries.getUser(username)
+            error = validate(username=username)
+            if not error and existing and existing.id != current_user.id:
+                error = "That username is taken."
+            if not error:
+                queries.updateUsername(current_user.id, username)
+        elif action == "password":
+            new = request.form.get("newPassword", "")
+            error = validate(password=new)
+            if not check_password_hash(current_user.passwordHash, request.form.get("currentPassword", "")):
+                error = "Your current password is wrong."
+            if not error:
+                queries.updatePassword(current_user.id, generate_password_hash(new))
         else:
-            #Gets the recipientID from 'recipient' user object
-            recipientID = recipient[0]
-
-            if connectionExists(senderID, recipientID) == True:
-                flash("User already exists in your chat list.", category="error")
-            elif senderID == recipientID:
-                flash("You cannot add yourself.", category="error")
-            #Inserts new user into connections database
-            else:
-                insertConnection(senderID, recipientID)
-                flash("Successfully added user!", category="success")
-                return True
-        return False
-
-    def changeName(self, firstName, lastName):
-        if (
-            self.validateForm(firstName, 25, "First name") or
-            self.validateForm(lastName, 25, "Last name")
-        ):
-            return
-
-        updateName(current_user.id, firstName, lastName)
-        flash("Successfully updated the user's name!", category="success")
-        return True
-
-    def changeUsername(self, username):
-
-        if (
-            self.userExists(username) or
-            self.validateForm(username, 15, "Username")
-        ):
-            return
-
-        updateUsername(current_user.id, username)
-        flash("Successfully updated username!", category="success")
-        return True
-
-    def changePassword(self, currentPassword, newPassword):
-
-        currentHashedPassword = self.encryptionManager.hashPassword(currentPassword)
-
-        if currentHashedPassword != current_user.password:
-            flash("Your current password is incorrect.", category="error")
-        elif self.validateForm(newPassword, 50, "Password"):
-            print("Error!")
-        else:
-            updatePassword(current_user.id, newPassword)
-            flash("Successfully updated password!", category="success")
-            return True
-        return False
-
-class RoutesBlueprint(Blueprint):
-    def __init__(self, name, importName, routesManager):
-        super().__init__(name, importName)
-        self.routesManager = routesManager
-        self.add_url_rule("/", "default", self.default)
-        self.add_url_rule("/signup", "sign_up", self.signup, methods=["GET", "POST"])
-        self.add_url_rule("/login", "login", self.login, methods=["GET", "POST"])
-        self.add_url_rule("/logout", "logout", self.logout)
-        self.add_url_rule("/dashboard", "dashboard", self.dashboard, methods=["GET", "POST"])
-        self.add_url_rule("/profile", "profile", self.profile, methods=["GET", "POST"])
-        self.add_url_rule("/recommendations", "recommendations", self.recommendations, methods = ["GET", "POST"])
-
-    def default(self):
-        return redirect("/login")
-
-    def signup(self):
-        if request.method == "POST":
-            firstName = request.form.get("firstName")
-            lastName = request.form.get("lastName")
-            username = request.form.get("username")
-            password = request.form.get("password")
-
-            if self.routesManager.signup(firstName, lastName, username, password):
-                return redirect("/dashboard")
-
-        return render_template("signup.html", user=current_user)
+            error = "Nothing to change."
+        flash(error or "Saved.", "error" if error else "success")
+        return redirect(url_for("routes.profile"))
+    return render_template("profile.html")
 
 
-    def login(self):
-        if request.method == "POST":
-            username = request.form.get("username")
-            password = request.form.get("password")
-
-            if self.routesManager.login(username, password):
-                return redirect("/dashboard")
-
-        return render_template("login.html", user=current_user)
-
-    @login_required
-    def logout(self):
-        if self.routesManager.logout():
-            return redirect("/login")
-
-    @login_required
-    def dashboard(self):
-        if request.method == "POST":
-            if "username" in request.form:
-                username = request.form.get("username")
-                self.routesManager.addUser(username)
-        
-        return render_template("dashboard.html", user=current_user)
-
-    @login_required
-    def profile(self):
-        if request.method == "POST":
-            if "changeName" in request.form:
-                firstName = request.form.get("firstName")
-                lastName = request.form.get("lastName")
-
-                if self.routesManager.changeName(firstName, lastName):
-                    return redirect("/profile")
-
-            elif "changeUsername" in request.form:
-                username = request.form.get("username")
-
-                if self.routesManager.changeUsername(username):
-                    return redirect("/profile")
-
-
-            elif "changePassword" in request.form:
-                currentPassword = request.form.get("currentPassword")
-                newPassword = request.form.get("newPassword")
-
-                if self.routesManager.changePassword(currentPassword, newPassword):
-                    return redirect("/profile")
-
-        return render_template("profile.html", user=current_user)
-    
-    @login_required
-    def recommendations(self):
-        return render_template("recommendations.html", user=current_user)
-
-routesManager = RoutesManager(encryptionManager)
-routes = RoutesBlueprint("routes", __name__, routesManager) 
+@routes.get("/recommendations")
+@login_required
+def recommendations():
+    return render_template("recommendations.html")

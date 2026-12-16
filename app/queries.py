@@ -1,534 +1,199 @@
-import hashlib
-from . import mysql
+"""All SQL lives here. Every query is parameterised."""
+import time
 
-#INSERT queries
-
-#Inserts a new user on signup into users database
-def insertUser(username, password, firstName, lastName):
-    conn = mysql.connection
-    cursor = conn.cursor()
-
-    sql = "INSERT INTO users (Username, HashedPassword, FirstName, LastName, Cipher) VALUES (%s, %s, %s, %s, %s);"
-    values = (username, password, firstName, lastName, "AES-RSA")
-    cursor.execute(sql, values)
-
-    conn.commit()
-    cursor.close()  
-
-#Inserts a new connection when user adds another user into connections database
-def insertConnection(senderID, recipientID):
-    conn = mysql.connection
-    cursor = conn.cursor()
-
-    #Inserts two connections into database for both permutations
-
-    sql = "INSERT INTO connections (SenderID, RecipientID) VALUES (%s, %s);"
-    values = (senderID, recipientID)
-    cursor.execute(sql, values)
-
-    sql = "INSERT INTO connections (RecipientID, SenderID) VALUES (%s, %s);"
-    values = (senderID, recipientID)
-    cursor.execute(sql, values)
-
-    conn.commit()
-    cursor.close()
-
-#Inserts a new message into messages database
-def insertMessage(sessionID, encryptedContent, dataFormat, IV, salt):
-    conn = mysql.connection
-    cursor = conn.cursor()
-
-    sql = "INSERT INTO messages (SessionID, EncryptedContent, DataFormat, IV, Salt) VALUES (%s, %s, %s, %s, %s);"
-    values = (sessionID, encryptedContent, dataFormat, IV, salt)
-    cursor.execute(sql, values)
-
-    conn.commit()
-    cursor.close()
-
-    return True
-
-#Inserts a new file into messages database
-def insertFile(sessionID, filePath, dataFormat, IV, salt):
-    conn = mysql.connection
-    cursor = conn.cursor()
-
-    sql = "INSERT INTO messages (SessionID, FilePath, DataFormat, IV, Salt) VALUES (%s, %s, %s, %s, %s);"
-    values = (sessionID, filePath, dataFormat, IV, salt)
-    cursor.execute(sql, values)
-
-    conn.commit()
-    cursor.close()
-
-    return True
-    
-
-#Inserts a new session when user opens a chat session into sessions database
-def insertSession(conversationID, senderID, recipientID, cipher, senderEncryptedAESKey, recipientEncryptedAESKey):
-    conn = mysql.connection
-    cursor = conn.cursor()
-
-    sql = "INSERT INTO sessions (ConversationID, SenderID, RecipientID, cipher, SenderEncryptedAESKey, RecipientEncryptedAESKey) VALUES (%s, %s, %s, %s, %s, %s);"
-    values = (conversationID, senderID, recipientID, cipher, senderEncryptedAESKey, recipientEncryptedAESKey)
-    cursor.execute(sql, values)
-
-    conn.commit()
-    cursor.close()
-
-#Inserts a new conversation when user opens a chat session for the first time into conversations database
-def insertConversation(connectionID):
-    conn = mysql.connection
-    cursor = conn.cursor()
-
-    sql = "INSERT INTO conversations (ConnectionID) VALUES (%s);"
-    cursor.execute(sql, (connectionID,))
-
-    conn.commit()
-    cursor.close()
-
-#UPDATE queries
-
-#Updates user's username from profile page
-def updateUsername(userID, newUsername):
-    conn = mysql.connection
-    cursor = conn.cursor()
-
-    sql = "UPDATE users SET Username = %s WHERE UserID = %s;"
-    values = (newUsername, userID)
-    cursor.execute(sql, values)
-
-    conn.commit()
-    cursor.close()
-
-#Updates user's name from profile page
-def updateName(userID, firstName, lastName):
-    conn = mysql.connection
-    cursor = conn.cursor()
-
-    sql = "UPDATE users SET FirstName = %s, LastName = %s WHERE UserID = %s;"
-    values = (firstName, lastName, userID)
-    cursor.execute(sql, values)
-
-    conn.commit()
-    cursor.close()
-
-#Updates user's password from profile page
-def updatePassword(userID, password):
-
-    hashedPassword = hashlib.sha256(password.encode()).hexdigest()
-
-    conn = mysql.connection
-    cursor = conn.cursor()
-
-    sql = "UPDATE users SET HashedPassword = %s WHERE UserID = %s;"
-    values = (hashedPassword, userID)
-    cursor.execute(sql, values)
-
-    conn.commit()
-    cursor.close()
-
-#Updates the timestamp in conversations database
-def updateConversation(conversationID):
-    conn = mysql.connection
-    cursor = conn.cursor()
-
-    sql = "UPDATE conversations SET Timestamp = now() WHERE ConversationID = %s;"
-    cursor.execute(sql, (conversationID,))
-
-    conn.commit()
-    cursor.close()
-
-#Increases notification counter by one when sender sends a message to a recipient
-def incrementNotificationCounter(senderID, recipientID):
-    conn = mysql.connection
-    cursor = conn.cursor()
-
-    sql = """UPDATE connections
-    SET NotificationCounter = NotificationCounter + 1
-    WHERE (SenderID = %s AND RecipientID = %s);"""
-    values = (recipientID, senderID)
-    cursor.execute(sql, values)
-
-    conn.commit()
-    cursor.close()
-
-#Resets notification counter to zero
-def resetNotificationCounter(senderID, recipientID):
-    conn = mysql.connection
-    cursor = conn.cursor()
-    
-    sql = """UPDATE connections
-    SET NotificationCounter = 0
-    WHERE (SenderID = %s AND RecipientID = %s);"""
-    values = (senderID, recipientID)
-    cursor.execute(sql, values)
-
-    conn.commit()
-    cursor.close()
-
-#Updates null RSA placeholder with public RSA key
-def updateRSAPublicKey(userID, publicRSAKey):
-
-    conn = mysql.connection
-    cursor = conn.cursor()
-
-    sql = "UPDATE users SET PublicRSAKey = %s WHERE UserID = %s;"
-    values = (publicRSAKey, userID)
-    cursor.execute(sql, values)
-    
-    conn.commit()
-    cursor.close()
-
-#test purpose
-def updateRSAPrivateKey(userID, privateRSAKey):
-    
-    conn = mysql.connection
-    cursor = conn.cursor()
-
-    sql = "UPDATE users SET PrivateRSAKey = %s WHERE UserID = %s;"
-    values = (privateRSAKey, userID)
-    cursor.execute(sql, values)
-    
-    conn.commit()
-    cursor.close()
-
-#Sets cipher in users database to AES-RSA
-def updateAESCipher(senderID):
-    conn = mysql.connection
-    cursor = conn.cursor()
-    
-    sql = """UPDATE users
-    SET Cipher = "AES-RSA"
-    WHERE (UserID = %s);"""
-    values = (senderID,)
-    cursor.execute(sql, values)
-
-    conn.commit()
-    cursor.close()
-
-#Sets cipher in users database to XOR
-def updateXORCipher(senderID):
-    conn = mysql.connection
-    cursor = conn.cursor()
-    
-    sql = """UPDATE users
-    SET Cipher = "XOR"
-    WHERE (UserID = %s);"""
-    values = (senderID,)
-    cursor.execute(sql, values)
-
-    conn.commit()
-    cursor.close()
-
-#Updates hashed XOR password to certain hashed password
-def updateXORHashedPassword(XORHashedPassword, conversationID):
-    conn = mysql.connection
-    cursor = conn.cursor()
-
-    sql = """
-    UPDATE conversations SET XORHashedPassword = %s WHERE ConversationID = %s
-    """
-    values = (XORHashedPassword, conversationID)
-    cursor.execute(sql, values)
-
-    conn.commit()
-    cursor.close()
-
-    return XORHashedPassword
+from .db import getDB
+from .users import User
 
 
-#SELECT queries
+def _update(sql, values):
+    db = getDB()
+    db.execute(sql, values)
+    db.commit()
 
-#Checks if a user exists
+
+# Users
+
+def insertUser(username, passwordHash, firstName, lastName, demoID=None, expiresAt=None):
+    db = getDB()
+    cursor = db.execute(
+        """INSERT INTO users (Username, PasswordHash, FirstName, LastName, DemoID, ExpiresAt)
+        VALUES (?, ?, ?, ?, ?, ?)""",
+        (username, passwordHash, firstName, lastName, demoID, expiresAt))
+    db.commit()
+    return cursor.lastrowid
+
+
+def getUserByID(userID):
+    row = getDB().execute("SELECT * FROM users WHERE UserID = ?", (userID,)).fetchone()
+    if row is None:
+        return None
+    user = User(row)
+    return None if user.expired else user
+
+
 def getUser(username):
-    conn = mysql.connection
-    cursor = conn.cursor()
-
-    sql = "SELECT * FROM users WHERE Username = %s"
-    cursor.execute(sql, (username,))
-    user = cursor.fetchone()
-
-    cursor.close()
-    
-    print(user)
-    return user
-
-#Gets cipher currently in use from user
-def getCipher(userID):
-    conn = mysql.connection
-    cursor = conn.cursor()
-
-    sql = """
-    SELECT Cipher FROM users WHERE UserID = %s
-    """
-    cursor.execute(sql, (userID,))
-    cipher = cursor.fetchone()
-
-    cursor.close()
-
-    return cipher
-
-#Checks if user already has a connection with another user
-def connectionExists(senderID, recipientID):
-    conn = mysql.connection
-    cursor = conn.cursor()
-
-    sql = """SELECT COUNT(*) FROM connections
-    WHERE (SenderID = %s AND RecipientID = %s);"""
-    cursor.execute(sql, (senderID, recipientID,))
-    connection = cursor.fetchone()
-
-    cursor.close()
-
-    #If query returns a result greater than zero, there is a connection between two users
-    if connection[0] > 0:
-        return True
-    else:
-        return False
-
-#Checks if a user already has a conversation with another user
-def conversationExists(connectionID):
-    conn = mysql.connection
-    cursor = conn.cursor()
-
-    sql = """SELECT COUNT(*) from conversations
-    WHERE ConnectionID = %s;"""
-    cursor.execute(sql, (connectionID,))
-    conversation = cursor.fetchone()
-
-    cursor.close()
-
-    #If query returns a result greater than zero, there is a conversation between two users
-    if conversation[0] > 0:
-        return True
-    else:
-        return False
-
-#Getting the connection ID between two users
-def getConnectionID(senderID, recipientID):
-    conn = mysql.connection
-    cursor = conn.cursor()
-
-    sql = """SELECT ConnectionID FROM connections
-    WHERE (SenderID = %s AND RecipientID = %s);"""
-    cursor.execute(sql, (senderID, recipientID,))
-    connectionID = cursor.fetchone()
-
-    cursor.close()
-
-    return connectionID
-
-#Getting the conversation ID between two users
-def getConversationID(connectionID):
-    conn = mysql.connection
-    cursor = conn.cursor()
-
-    sql = """SELECT ConversationID FROM conversations
-    WHERE ConnectionID = %s;"""
-    cursor.execute(sql, (connectionID,))
-    conversationID = cursor.fetchone()
-
-    cursor.close()  
-
-    return conversationID
-
-#Getting the latest session ID between two users
-def getLatestSessionID(conversationID):
-    conn = mysql.connection
-    cursor = conn.cursor()
-
-    sql = """SELECT MAX(SessionID) AS SessionID
-    FROM sessions
-    WHERE ConversationID = %s"""
-    cursor.execute(sql, (conversationID,))
-    sessionID = cursor.fetchone()
-
-    cursor.close()
-
-    return sessionID    
-    
-#Gets senderID and Cipher from a sessionID
-def getSessionData(sessionID):
-    conn = mysql.connection
-    cursor = conn.cursor()
-
-    sql = """
-    SELECT SenderID, Cipher FROM sessions WHERE SessionID = %s
-    """
-    cursor.execute(sql, (sessionID,))
-    sessionData = cursor.fetchone()
-
-    cursor.close()
-
-    return sessionData
-
-#Selects all messages within a conversation to retrieve chat history
-def getChatMessages(senderID, recipientID):
-    conn = mysql.connection
-    cursor = conn.cursor()
-
-    sql="""SELECT messages.SessionID, EncryptedContent, FilePath, DataFormat, IV, Salt
-    FROM sessions, messages
-    WHERE (sessions.SessionID = messages.SessionID)
-    AND ((SenderID = %s AND RecipientID = %s)
-    OR (SenderID = %s AND RecipientID = %s))
-    ORDER BY Timestamp ASC
-    """
-
-    cursor.execute(sql, (senderID, recipientID, recipientID, senderID))
-    messages = cursor.fetchall()
-
-    cursor.close()
+    """Looks up a real account. Demo users can never be found by name."""
+    row = getDB().execute(
+        "SELECT * FROM users WHERE Username = ? AND DemoID IS NULL", (username,)).fetchone()
+    return User(row) if row else None
 
 
-    messagesList = []
+def updateUsername(userID, username):
+    _update("UPDATE users SET Username = ? WHERE UserID = ?", (username, userID))
 
-    #Appends individual messages each in a dictionary format into a list
-    for message in messages:
-        messageDict = {
-            "sessionID": message[0],
-            "senderID": None,
-            "recipientID" : None,
-            "content": message[1],
-            "filePath": message[2],
-            "dataFormat": message[3],
-            "IV": message[4],
-            "salt": message[5],
-            "cipher": None
-        }
-        
-        
-        messagesList.append(messageDict)
 
-    return messagesList
+def updateName(userID, firstName, lastName):
+    _update("UPDATE users SET FirstName = ?, LastName = ? WHERE UserID = ?", (firstName, lastName, userID))
 
-#Gets chat users for chat list in dashboard
+
+def updatePassword(userID, passwordHash):
+    _update("UPDATE users SET PasswordHash = ? WHERE UserID = ?", (passwordHash, userID))
+
+
+def updateRSAPublicKey(userID, publicKey):
+    _update("UPDATE users SET PublicRSAKey = ? WHERE UserID = ?", (publicKey, userID))
+
+
+# Connections
+
+def insertConnection(userID, otherID):
+    """Adds both directions, so each person sees the other."""
+    db = getDB()
+    db.executemany(
+        "INSERT OR IGNORE INTO connections (SenderID, RecipientID) VALUES (?, ?)",
+        [(userID, otherID), (otherID, userID)])
+    db.commit()
+
+
+def connectionExists(userID, otherID):
+    return getDB().execute(
+        "SELECT 1 FROM connections WHERE SenderID = ? AND RecipientID = ?",
+        (userID, otherID)).fetchone() is not None
+
+
+def shareConnection(userID, otherID):
+    """True if the two users have a contact in common."""
+    return getDB().execute(
+        """SELECT 1 FROM connections a JOIN connections b ON a.RecipientID = b.SenderID
+        WHERE a.SenderID = ? AND b.RecipientID = ?""", (userID, otherID)).fetchone() is not None
+
+
+def getConnections(userID):
+    rows = getDB().execute(
+        """SELECT UserID, Username, FirstName, LastName FROM connections
+        JOIN users ON UserID = RecipientID WHERE SenderID = ?""", (userID,)).fetchall()
+    return [{"userID": r["UserID"], "username": r["Username"],
+             "firstName": r["FirstName"], "lastName": r["LastName"]} for r in rows]
+
+
 def getChatUsers(userID):
-    conn = mysql.connection
-    cursor = conn.cursor()
-
-    sql = """SELECT UserID, Username, FirstName, LastName, NotificationCounter, c.Timestamp, co.Timestamp
-    FROM users u
-    JOIN connections c ON (c.RecipientID = u.UserID)
-    LEFT JOIN conversations co ON (c.connectionID = co.connectionID)
-    WHERE   (c.SenderID = %s) AND u.UserID != %s
-    ORDER BY NotificationCounter DESC, co.Timestamp DESC, c.Timestamp DESC;"""
-    cursor.execute(sql, (userID, userID,))
-    chatUsers = cursor.fetchall()
-
-    cursor.close()
-    
-    chatUsersList = []
-
-    #Appends individual users each in a dictionary format into a list
-    for user in chatUsers:
-        chatUsersDict = {
-            "userID": user[0],
-            "username": user[1],
-            "firstName": user[2],
-            "lastName": user[3],
-            "notificationCounter": user[4]
-        }
-        
-        chatUsersList.append(chatUsersDict)
+    """Contacts, most recent first."""
+    rows = getDB().execute(
+        """SELECT UserID, Username, FirstName, LastName, NotificationCounter, LastActivity
+        FROM connections JOIN users ON UserID = RecipientID
+        WHERE SenderID = ? ORDER BY LastActivity DESC, UserID DESC""", (userID,)).fetchall()
+    return [{"userID": r["UserID"], "username": r["Username"], "firstName": r["FirstName"],
+             "lastName": r["LastName"], "notificationCounter": r["NotificationCounter"],
+             "lastActivity": r["LastActivity"]} for r in rows]
 
 
-
-    return chatUsersList
-
-#Gets RSA Public key from users database
-def getRSAPublicKey(userID):
-    conn = mysql.connection
-    cursor = conn.cursor()
-
-    sql = """
-    SELECT PublicRSAKey FROM users WHERE UserID = %s
-    """
-    cursor.execute(sql, (userID,))
-    RSAPublicKey = cursor.fetchone()
-
-    cursor.close()
-
-    return RSAPublicKey
-
-#Gets RSA Public key from users database
-def getRSAPrivateKey(userID):
-    conn = mysql.connection
-    cursor = conn.cursor()
-
-    sql = """
-    SELECT PrivateRSAKey FROM users WHERE UserID = %s
-    """
-    cursor.execute(sql, (userID,))
-    RSAPrivateKey = cursor.fetchone()
-
-    cursor.close()
-
-    return RSAPrivateKey
+def incrementNotificationCounter(userID, fromID):
+    _update("""UPDATE connections SET NotificationCounter = NotificationCounter + 1
+            WHERE SenderID = ? AND RecipientID = ?""", (userID, fromID))
 
 
-#Gets encrypted AES keys from sessions database
-def getEncryptedAESKey(sessionID):
-    conn = mysql.connection
-    cursor = conn.cursor()
-
-    sql = """
-    SELECT SenderEncryptedAESKey, RecipientEncryptedAESKey FROM sessions WHERE SessionID = %s
-    """
-    cursor.execute(sql, (sessionID,))
-    encryptedAESKeys = cursor.fetchone()
-
-    cursor.close()
+def resetNotificationCounter(userID, fromID):
+    _update("UPDATE connections SET NotificationCounter = 0 WHERE SenderID = ? AND RecipientID = ?",
+            (userID, fromID))
 
 
-    AESKeyDict = {
-        "senderEncryptedAESKey" : encryptedAESKeys[0],
-        "recipientEncryptedAESKey" : encryptedAESKeys[1]
+# Sessions
+
+def insertSession(senderID, recipientID, senderKey, recipientKey):
+    db = getDB()
+    cursor = db.execute(
+        """INSERT INTO sessions (SenderID, RecipientID, SenderEncryptedAESKey, RecipientEncryptedAESKey)
+        VALUES (?, ?, ?, ?)""", (senderID, recipientID, senderKey, recipientKey))
+    db.commit()
+    return cursor.lastrowid
+
+
+def getSession(sessionID):
+    return getDB().execute("SELECT * FROM sessions WHERE SessionID = ?", (sessionID,)).fetchone()
+
+
+# Messages
+
+MESSAGE_SELECT = """SELECT m.*, s.SenderID, s.RecipientID, s.SenderEncryptedAESKey, s.RecipientEncryptedAESKey
+    FROM messages m JOIN sessions s ON s.SessionID = m.SessionID"""
+
+
+def insertMessage(chat, clientID, dataFormat, content, filePath, size, IV):
+    """Returns (message ID, whether it is new). A retry returns the first copy."""
+    db = getDB()
+    cursor = db.execute(
+        """INSERT INTO messages (SessionID, ClientID, DataFormat, EncryptedContent, FilePath, Size, IV)
+        VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (SessionID, ClientID) DO NOTHING""",
+        (chat["SessionID"], clientID, dataFormat, content, filePath, size, IV))
+    new = cursor.rowcount == 1
+    if new:
+        db.execute(
+            """UPDATE connections SET LastActivity = ?
+            WHERE (SenderID = ? AND RecipientID = ?) OR (SenderID = ? AND RecipientID = ?)""",
+            (int(time.time()), chat["SenderID"], chat["RecipientID"], chat["RecipientID"], chat["SenderID"]))
+    db.commit()
+    row = db.execute("SELECT MessageID FROM messages WHERE SessionID = ? AND ClientID = ?",
+                     (chat["SessionID"], clientID)).fetchone()
+    return row["MessageID"], new
+
+
+def getMessage(messageID):
+    return getDB().execute(MESSAGE_SELECT + " WHERE m.MessageID = ?", (messageID,)).fetchone()
+
+
+def getChatMessages(userID, otherID, limit=200):
+    rows = getDB().execute(
+        MESSAGE_SELECT + """ WHERE (s.SenderID = ? AND s.RecipientID = ?) OR (s.SenderID = ? AND s.RecipientID = ?)
+        ORDER BY m.MessageID DESC LIMIT ?""", (userID, otherID, otherID, userID, limit)).fetchall()
+    return [messageFor(userID, row) for row in reversed(rows)]
+
+
+def messageFor(userID, row):
+    """The message as one person receives it, with the AES key wrapped for them only."""
+    mine = row["SenderID"] == userID
+    return {
+        "messageID": row["MessageID"], "sessionID": row["SessionID"], "clientID": row["ClientID"],
+        "senderID": row["SenderID"], "recipientID": row["RecipientID"],
+        "dataFormat": row["DataFormat"], "content": row["EncryptedContent"], "IV": row["IV"],
+        "timestamp": row["Timestamp"],
+        "encryptedAESKey": row["SenderEncryptedAESKey"] if mine else row["RecipientEncryptedAESKey"],
     }
 
 
-    return AESKeyDict
+# Demo
 
-#Gets hashed XOR Password
-def getXORHashedPassword(conversationID):
-    conn = mysql.connection
-    cursor = conn.cursor()
+def countDemos():
+    return getDB().execute(
+        "SELECT COUNT(DISTINCT DemoID) FROM users WHERE ExpiresAt > ?", (time.time(),)).fetchone()[0]
 
-    sql = """
-    SELECT XORHashedPassword FROM conversations WHERE ConversationID = %s
-    """
-    cursor.execute(sql, (conversationID,))
-    XORHashedPassword = cursor.fetchone()
 
-    cursor.close()
+def getDemoUsers(demoID):
+    return getDB().execute("SELECT * FROM users WHERE DemoID = ? ORDER BY UserID", (demoID,)).fetchall()
 
-    return XORHashedPassword
 
-def getConnections(userID):
-    conn = mysql.connection
-    cursor = conn.cursor()
+def getDemoMessages(demoID):
+    return getDB().execute(
+        MESSAGE_SELECT + " JOIN users u ON u.UserID = s.SenderID WHERE u.DemoID = ? ORDER BY m.MessageID",
+        (demoID,)).fetchall()
 
-    sql = """
-    SELECT RecipientID, Username, FirstName, LastName FROM connections, users
-    WHERE (users.UserID = connections.RecipientID)
-        AND (SenderID = %s)
-    """
 
-    cursor.execute(sql, (userID,))
-    connections = cursor.fetchall()
-
-    cursor.close()
-
-    connectionsList = []
-
-    #Appends individual users each in a dictionary format into a list
-    for connection in connections:
-        connectionDict = {
-            "userID": connection[0],
-            "username": connection[1],
-            "firstName": connection[2],
-            "lastName": connection[3]
-        }
-        
-        connectionsList.append(connectionDict)
-
-    return connectionsList
+def deleteExpiredUsers():
+    """Deletes expired demo users and everything linked to them. Returns their file names."""
+    db, now = getDB(), time.time()
+    files = [r[0] for r in db.execute(
+        """SELECT m.FilePath FROM messages m JOIN sessions s ON s.SessionID = m.SessionID
+        JOIN users u ON u.UserID = s.SenderID
+        WHERE u.ExpiresAt <= ? AND m.FilePath IS NOT NULL""", (now,))]
+    db.execute("DELETE FROM users WHERE ExpiresAt <= ?", (now,))
+    db.commit()
+    return files
