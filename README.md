@@ -8,6 +8,14 @@ security and interface.
 [read the NEA write-up](https://docs.google.com/document/d/1JwZWgNTPHxD1kzsmO1MAc2wr47BnGrvV4W-An7VltHU/edit?usp=sharing).
 Both describe the 2023 version.
 
+![A chat between two people, with the list of chats on the left](docs/chat.png)
+
+The demo, with a message turning into ciphertext as it crosses the server:
+
+![Alice and Bob side by side, with the rows the server stores between them](docs/demo.png)
+
+<img src="docs/chat-phone.png" width="260" alt="The same chat on a phone"> <img src="docs/login-phone.png" width="260" alt="The login page on a phone">
+
 ## Run it
 
 Needs Python 3.12. On Windows:
@@ -68,7 +76,7 @@ Settings are optional and listed in `.env.example`. To run the tests:
 - **Metadata.** The server sees who talks to whom, when, and how long each message is.
 - **Unwanted contact.** Anyone who knows your username can add you, and your contacts can see who your other contacts are.
 
-Changing your password does not log out other browsers. This is a student project that has not been audited, so don't
+This is a student project that has not been audited, so don't
 use it for anything that matters.
 
 ## What changed since the NEA
@@ -80,17 +88,45 @@ use it for anything that matters.
 - Passwords were plain SHA-256 and are now salted scrypt.
 - AES-CBC became AES-GCM, and MySQL became SQLite.
 - Routes and socket events now check who is asking, and forms are protected against CSRF.
-- Files have random names outside the web root, with a 5 MB limit.
+- Changing your password logs out your other browsers.
+- Files have random names outside the web root. They can be up to 5 MB each and 100 MB per person.
 - The interface keeps the original look without Bootstrap, and now works on a phone. The demo and the tests are new.
 
 Databases from the 2023 version can't be carried over.
 
 ## Putting it online
 
-Run one process, since chat rooms and rate limits are kept in memory, behind a proxy that supports WebSockets. HTTPS is
-required because browsers only allow encryption on secure pages. Set `SECURE_COOKIES=1`, `TRUST_PROXY=1` and a
-`SECRET_KEY`. `ALLOW_SIGNUP=0` leaves only the demo open to new visitors. `main.py` uses Flask's built-in server, which
-is fine for a small demo but not for real traffic.
+On Linux, with the packages from `requirements.txt` installed:
+
+```
+gunicorn main:app
+```
+
+This reads `gunicorn.conf.py`, which runs one process with many threads. Set these as environment variables, or in a
+`.env` file:
+
+| Setting | Online |
+| --- | --- |
+| `SECRET_KEY` | At least 32 random characters. `.env.example` has a command that makes one. |
+| `SECURE_COOKIES` | `1` |
+| `TRUST_PROXY` | `1`, if one proxy sits in front and sets `X-Forwarded-For`, `-Proto` and `-Host` |
+| `DATA_DIR` | A folder that survives restarts and deploys |
+| `HOST`, `PORT` | Where the proxy connects. Often `0.0.0.0` and a port the host chooses |
+| `ALLOW_SIGNUP` | `0` to stop new accounts. The demo and existing accounts still work |
+| `THREADS` | How many connections can be open at once (200). A chat page uses one, a demo page two |
+
+The host must provide:
+
+- **HTTPS.** Browsers only allow encryption on secure pages.
+- **WebSockets** through its proxy. Without them chats still work, but more slowly.
+- **One running copy**, not several. Chat rooms and rate limits are kept in memory.
+- **A disk that is kept**, for the SQLite database and encrypted files. It must be a local disk, not a network share.
+- **No direct way past the proxy**, or visitors could fake their address and avoid the rate limits.
+
+`/health` replies `{"status": "ok"}` when the app and database are working.
+
+Each address can try to log in 10 times a minute and 60 times an hour, and sign up 20 times an hour. A demo holds up to
+100 messages and 3 MB, and all demos together up to 200 visits and 100 MB.
 
 ## Credits
 
