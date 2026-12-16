@@ -1,4 +1,4 @@
-# One free web service on Render, with its data in Postgres on Neon. See "Render and Neon" in the README.
+# One free web service on Render, with its data in Postgres on Neon. See "Render and Neon" in docs/details.md.
 services:
   - type: web
     name: live-messenger
