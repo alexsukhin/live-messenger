@@ -19,14 +19,14 @@
     <p class="notice" data-role="key-warning" hidden><span data-contact>{{ name }}</span>'s key has changed. This
     happens when someone signs in on a new browser. Compare the code above before you send anything private.
     <button type="button" class="link" data-role="accept-key">OK</button></p>
-    <p class="empty" data-role="empty" hidden>No messages yet.</p>
+    <p class="empty" data-role="empty" hidden>No messages yet. Say hello to <span data-contact>{{ name }}</span>.</p>
     <div data-role="thread" role="log" aria-label="Messages"></div>
 </div>
 <p class="notice bottom" data-role="offline" role="status" hidden>No connection. Trying again.</p>
 <p class="notice bottom" data-role="file-error" role="alert" hidden></p>
 <form class="composer" data-role="composer">
-    <textarea data-role="input" rows="1" maxlength="8000" aria-label="Message to {{ name }}" placeholder="Write a message">{{ draft }}</textarea>
-    <label class="attach">Attach<input type="file" data-role="file" accept="text/plain,application/pdf,image/png,image/jpeg"></label>
+    <label class="attach" title="Send a file"><span aria-hidden="true">+</span><input type="file" data-role="file" aria-label="Send a file" accept="text/plain,application/pdf,image/png,image/jpeg"></label>
+    <textarea data-role="input" rows="1" maxlength="8000" aria-label="Message to {{ name }}" placeholder="Enter message">{{ draft }}</textarea>
     <button>Send</button>
 </form>
 {% endmacro %}

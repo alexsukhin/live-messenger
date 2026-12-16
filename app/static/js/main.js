@@ -1,5 +1,5 @@
 //The dashboard: the list of chats beside the open one.
-import {element, formatDay, formatTime} from "./functions.js";
+import {element, initials, formatDay, formatTime} from "./functions.js";
 import {BrowserKeyStore} from "./indexeddb.js";
 import {ChatClient, ChatView} from "./chat.js";
 
@@ -22,10 +22,15 @@ async function updateChatList() {
         const link = element("a");
         link.href = `#${user.userID}`;
         if (user.userID === openID()) link.setAttribute("aria-current", "true");
-        link.append(element("span", "name", `${user.firstName} ${user.lastName}`));
+        const names = element("span", "names");
+        names.append(element("span", "username", user.username),
+            element("span", "name", `${user.firstName} ${user.lastName}`));
+        link.append(initials(user), names);
 
         if (user.notificationCounter > 0 && user.userID !== openID()) {
-            link.append(element("span", "unread", `${user.notificationCounter} new`));
+            const unread = element("span", "unread", user.notificationCounter);
+            unread.append(element("span", "hidden-label", " new"));
+            link.append(unread);
         } else {
             const day = formatDay(user.lastActivity);
             link.append(element("time", "", day === "Today" ? formatTime(user.lastActivity) : day.replace(/ \d{4}$/, "")));
@@ -42,6 +47,7 @@ async function showChat() {
     document.getElementById("conversation").hidden = !contact;
     document.getElementById("no-chat-open").hidden = !!contact;
     if (contact) {
+        document.getElementById("contact-initials").replaceChildren(initials(contact));
         document.getElementById("contact-name").textContent = `${contact.firstName} ${contact.lastName}`;
         document.getElementById("contact-username").textContent = contact.username;
         document.querySelectorAll("[data-contact]").forEach(node => { node.textContent = contact.firstName; });
@@ -58,6 +64,10 @@ function showNotice() {
     document.getElementById("new-browser").hidden = !client.newBrowser;
     document.getElementById("replaced").hidden = !client.replaced;
 }
+
+const addUser = document.getElementById("add-user-dialog");
+document.getElementById("add-user").onclick = () => addUser.showModal();
+document.getElementById("cancel-add").onclick = () => addUser.close();
 
 try {
     await client.start();

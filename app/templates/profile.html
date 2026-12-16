@@ -1,9 +1,9 @@
 {% extends "base.html" %}
 {% import "_parts.html" as parts with context %}
 {% block title %}Your profile{% endblock %}
+{% block heading %}Profile{% endblock %}
 {% block content %}
 <p class="small"><a href="{{ url_for('routes.dashboard') }}">Back to chats</a></p>
-<h1>Your profile</h1>
 {{ parts.flashes() }}
 <form method="POST">
     {{ parts.csrf() }}

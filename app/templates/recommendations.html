@@ -1,8 +1,8 @@
 {% extends "base.html" %}
 {% block title %}People you may know{% endblock %}
+{% block heading %}Suggestions{% endblock %}
 {% block content %}
 <p class="small"><a href="{{ url_for('routes.dashboard') }}">Back to chats</a></p>
-<h1>People you may know</h1>
 <ul class="people" id="recommendations-list" data-user-id="{{ current_user.id }}"></ul>
 <p class="empty" id="no-recommendations" hidden>No one yet. People your contacts talk to will show up here.</p>
 {% endblock %}

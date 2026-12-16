@@ -10,9 +10,14 @@
     </head>
     <body>
         {% block body %}
-        <main class="narrow">
-            {% block content %}{% endblock %}
+        <main class="card">
+            <header>
+                <p>Live Messenger</p>
+                <h1>{% block heading %}{% endblock %}</h1>
+            </header>
+            <div class="card-body">{% block content %}{% endblock %}</div>
         </main>
+        {% block below %}{% endblock %}
         {% endblock %}
         {% block scripts %}{% endblock %}
     </body>

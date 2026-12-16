@@ -81,7 +81,7 @@ use it for anything that matters.
 - AES-CBC became AES-GCM, and MySQL became SQLite.
 - Routes and socket events now check who is asking, and forms are protected against CSRF.
 - Files have random names outside the web root, with a 5 MB limit.
-- The interface is new and Bootstrap is gone. The demo and the tests are new.
+- The interface keeps the original look without Bootstrap, and now works on a phone. The demo and the tests are new.
 
 Databases from the 2023 version can't be carried over.
 
@@ -94,5 +94,5 @@ is fine for a small demo but not for real traffic.
 
 ## Credits
 
-By Alexander Sukhin. The typeface is [Instrument Sans](https://github.com/Instrument/instrument-sans), under the SIL Open
+By Alexander Sukhin. The typeface is [Gabarito](https://github.com/naipefoundry/gabarito), under the SIL Open
 Font License.

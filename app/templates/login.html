@@ -1,8 +1,8 @@
 {% extends "base.html" %}
 {% import "_parts.html" as parts with context %}
 {% block title %}Log in to Live Messenger{% endblock %}
+{% block heading %}Login{% endblock %}
 {% block content %}
-<h1>Live Messenger</h1>
 {{ parts.flashes() }}
 <form method="POST">
     {{ parts.csrf() }}
@@ -10,7 +10,13 @@
     <label>Password<input type="password" name="password" autocomplete="current-password" required></label>
     <button>Log in</button>
 </form>
-<p class="small after">
-    {% if config.ALLOW_SIGNUP %}<a href="{{ url_for('routes.signup') }}">Create an account</a> or {% endif %}<a href="{{ url_for('demo.page') }}">try the demo</a> without one.
-</p>
+{% endblock %}
+{% block below %}
+<div class="below">
+    {% if config.ALLOW_SIGNUP %}
+    <p>Don't have an account?</p>
+    <p><a href="{{ url_for('routes.signup') }}">Sign up now</a></p>
+    {% endif %}
+    <p><a href="{{ url_for('demo.page') }}">Try the demo</a></p>
+</div>
 {% endblock %}

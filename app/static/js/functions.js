@@ -35,6 +35,13 @@ export function formatDay(seconds) {
     return date.toLocaleDateString([], {day: "numeric", month: "long", year: "numeric"});
 }
 
+//A coloured circle with someone's initials. The same person always gets the same colour.
+export function initials({userID, firstName, lastName}) {
+    const circle = element("span", `initials colour-${userID % 5}`, firstName[0] + lastName[0]);
+    circle.setAttribute("aria-hidden", "true");
+    return circle;
+}
+
 //Creates an element. Text is always set as text, never as HTML.
 export function element(tag, className = "", text = "") {
     const node = document.createElement(tag);

@@ -165,7 +165,7 @@ export class ChatView {
 
         client.addEventListener("message", ({detail}) => {
             if (this.contact && [detail.senderID, detail.recipientID].includes(this.contact.userID)) {
-                this.inOrder(() => this.receive(detail));
+                this.inOrder(() => this.receive(detail, true));
             }
         });
         client.addEventListener("connection", ({detail: online}) => {
@@ -234,29 +234,29 @@ export class ChatView {
         }
     }
 
-    async receive(message) {
+    async receive(message, live = false) {
         const other = message.senderID === this.client.userID ? message.recipientID : message.senderID;
         if (this.contact?.userID !== other || this.shown.has(message.messageID)) return;
         this.shown.add(message.messageID);
         this.unsent.delete(message.clientID);
-        const node = element("div", "message");
+        const node = element("div", live ? "message arriving" : "message");
         try {
-            this.fill(node, await this.client.decrypt(message));
+            const content = await this.client.decrypt(message);
+            if (live) await this.beforeShowing?.(message, content);
+            this.fill(node, content);
         } catch (error) {
             //fetch reports a lost connection as a TypeError, anything else means the content did not decrypt
-            node.classList.add("unreadable");
-            node.textContent = error instanceof TypeError
+            node.append(element("div", "bubble unreadable", error instanceof TypeError
                 ? "This file could not be downloaded. Reload the page to try again."
-                : "This message can't be opened in this browser.";
+                : "This message can't be opened in this browser."));
         }
         this.add(message.senderID, message.timestamp, node);
     }
 
     fill(node, {text, file}) {
-        if (!file) {
-            node.textContent = text;
-            return;
-        }
+        const bubble = element("div", "bubble", file ? "" : text);
+        node.append(bubble);
+        if (!file) return;
         //The type comes from the other person, so only the expected ones are used
         const type = FILE_TYPES.includes(file.type) ? file.type : "application/octet-stream";
         const url = URL.createObjectURL(new Blob([file.data], {type}));
@@ -268,9 +268,9 @@ export class ChatView {
             image.src = url;
             image.alt = file.name;
             image.onload = () => this.scrollDown();
-            node.append(image);
+            bubble.append(image);
         }
-        node.append(link);
+        bubble.append(link);
     }
 
     //Messages from one person within five minutes share a name and time. A new day starts with its date.
@@ -285,7 +285,8 @@ export class ChatView {
         if (!group || group.senderID !== senderID || timestamp - group.timestamp > GROUP_SECONDS) {
             const mine = senderID === this.client.userID;
             const section = element("section", mine ? "group mine" : "group");
-            const header = element("h3", "", mine ? "You" : this.contact.firstName);
+            const header = element("h3");
+            header.append(element("span", "hidden-label", mine ? "You" : this.contact.firstName));
             header.append(element("time", "", formatTime(timestamp)));
             section.append(header);
             this.thread.append(section);
@@ -303,7 +304,7 @@ export class ChatView {
 
     async deliver(outgoing) {
         if (!outgoing.node) {
-            outgoing.node = element("div", "message");
+            outgoing.node = element("div", "message arriving");
             outgoing.contactID = this.contact.userID;
             outgoing.timestamp = Date.now() / 1000;
             this.fill(outgoing.node, outgoing);
